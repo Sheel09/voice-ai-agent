@@ -1,0 +1,247 @@
+"""Session tests against a fake local Deepgram server. No network, no key, no audio hardware."""
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+import agent
+from kit import settings
+from kit.audio import NullSpeaker, Speaker
+from kit.session import Session, SessionError, Transcript
+from tests.fake_deepgram import FAKE_AUDIO, FakeDeepgram
+
+API_KEY = "test-key-123"
+
+
+class RecordingSpeaker(NullSpeaker):
+    def __init__(self):
+        self.played = 0
+        self.flushes = 0
+
+    def play(self, pcm):
+        self.played += len(pcm)
+
+    def flush(self):
+        self.flushes += 1
+
+
+class FakeMic:
+    """Stands in for the microphone: yields three blocks, then waits."""
+    started = stopped = False
+
+    def start(self):
+        self.started = True
+
+    def stop(self):
+        self.stopped = True
+
+    async def chunks(self):
+        for _ in range(3):
+            yield FAKE_AUDIO
+        await asyncio.Event().wait()
+
+
+def make_session(server, tmp_path, **kwargs):
+    return Session(settings.build_settings(), API_KEY, kwargs.pop("speaker", RecordingSpeaker()),
+                   Transcript(tmp_path), url=server.url, **kwargs)
+
+
+def run_text_session(tmp_path, lines, **kwargs):
+    """Run a scripted text-mode call and return (server, session)."""
+    async def scenario():
+        async with FakeDeepgram(**kwargs) as server:
+            session = make_session(server, tmp_path)
+            await session.run(agent.make_script_driver(lines))
+            return server, session
+    return asyncio.run(scenario())
+
+
+def transcript_events(tmp_path):
+    (path,) = tmp_path.glob("*.jsonl")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+# ---------- handshake ----------
+
+def test_settings_is_the_first_message_and_valid(tmp_path):
+    server, _ = run_text_session(tmp_path, [])
+    first = server.received[0]
+    assert first["type"] == "Settings"
+    assert FakeDeepgram.validate_settings(first) == ""
+    assert first["agent"]["greeting"].startswith("Hello, thank you for calling")
+
+
+def test_api_key_is_sent_as_token_header_and_never_printed(tmp_path, capsys):
+    server, _ = run_text_session(tmp_path, ["hello"])
+    assert server.headers["Authorization"] == f"Token {API_KEY}"
+    assert API_KEY not in capsys.readouterr().out
+    assert API_KEY not in (next(tmp_path.glob("*.jsonl"))).read_text()
+
+
+def test_rejected_settings_raise_a_clear_error(tmp_path):
+    async def scenario():
+        async with FakeDeepgram() as server:
+            bad = settings.build_settings()
+            bad["agent"]["think"]["prompt"] = ""
+            session = Session(bad, API_KEY, RecordingSpeaker(), Transcript(tmp_path), url=server.url)
+            await session.run(agent.make_script_driver([]))
+    with pytest.raises(SessionError, match="prompt"):
+        asyncio.run(scenario())
+
+
+# ---------- printing ----------
+
+def test_greeting_is_printed_as_maya(tmp_path, capsys):
+    run_text_session(tmp_path, [])
+    out = capsys.readouterr().out
+    assert "connected, request_id=fake-request-id" in out
+    assert "settings applied" in out
+    assert "MAYA: Hello, thank you for calling Riverside Family Clinic." in out
+
+
+def test_text_mode_sends_inject_user_message(tmp_path, capsys):
+    server, _ = run_text_session(tmp_path, ["I need a check-up", "Thanks"])
+    injected = [m for m in server.received if m["type"] == "InjectUserMessage"]
+    assert [m["content"] for m in injected] == ["I need a check-up", "Thanks"]
+    out = capsys.readouterr().out
+    assert out.count("CALLER: I need a check-up") == 1  # the server echo is not printed twice
+    assert "MAYA: Fake reply to: I need a check-up" in out
+    assert out.index("Fake reply to: I need a check-up") < out.index("CALLER: Thanks")  # waited for the reply
+
+
+def test_caller_line_still_printed_if_server_does_not_echo(tmp_path, capsys):
+    run_text_session(tmp_path, ["Hi there"], echo_user_text=False)
+    assert capsys.readouterr().out.count("CALLER: Hi there") == 1
+
+
+def test_verbose_prints_every_message_type(tmp_path, capsys):
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = make_session(server, tmp_path, verbose=True)
+            await session.run(agent.make_script_driver(["hello"]))
+    asyncio.run(scenario())
+    out = capsys.readouterr().out
+    for kind in ("Welcome", "SettingsApplied", "ConversationText", "AgentThinking", "AgentAudioDone"):
+        assert f"<- {kind}" in out
+
+
+def test_error_and_warning_are_shown_clearly(tmp_path, capsys):
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = make_session(server, tmp_path)
+
+            async def driver(s):
+                await s.wait_agent_done()
+                await server.push({"type": "Warning", "code": "SLOW_THINK_REQUEST", "description": "slow"})
+                await server.push({"type": "Error", "code": "FAILED_TO_THINK", "description": "no llm"})
+                await asyncio.sleep(0.2)
+            await session.run(driver)
+    asyncio.run(scenario())
+    out = capsys.readouterr().out
+    assert "!! WARNING SLOW_THINK_REQUEST: slow" in out
+    assert "!! ERROR FAILED_TO_THINK: no llm" in out
+
+
+# ---------- barge-in, audio, keep-alive ----------
+
+def test_user_started_speaking_flushes_playback(tmp_path):
+    speaker = RecordingSpeaker()
+
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = make_session(server, tmp_path, speaker=speaker)
+
+            async def driver(s):
+                await s.wait_agent_done()
+                await server.push({"type": "UserStartedSpeaking"})
+                await asyncio.sleep(0.2)
+            await session.run(driver)
+    asyncio.run(scenario())
+    assert speaker.flushes == 1
+    assert speaker.played == len(FAKE_AUDIO)  # the greeting audio reached the speaker
+
+
+def test_microphone_blocks_are_streamed_after_settings(tmp_path):
+    mic = FakeMic()
+
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = make_session(server, tmp_path, mic=mic)
+
+            async def driver(s):
+                await asyncio.sleep(0.3)
+            await session.run(driver)
+            return server
+    server = asyncio.run(scenario())
+    assert server.audio_blocks == 3
+    assert mic.started and mic.stopped
+
+
+def test_keepalive_is_sent_in_text_mode(tmp_path):
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = make_session(server, tmp_path, keepalive_s=0.05)
+
+            async def driver(s):
+                await asyncio.sleep(0.3)
+            await session.run(driver)
+            return server
+    server = asyncio.run(scenario())
+    assert any(m["type"] == "KeepAlive" for m in server.received)
+
+
+# ---------- transcript and shutdown ----------
+
+def test_transcript_file_is_written(tmp_path):
+    run_text_session(tmp_path, ["I need a check-up"])
+    events = transcript_events(tmp_path)
+    kinds = [(e["source"], e["message"]["type"]) for e in events]
+    assert kinds[0] == ("server", "Welcome")
+    assert ("client", "Settings") in kinds
+    assert ("client", "InjectUserMessage") in kinds
+    assert ("server", "ConversationText") in kinds
+    assert kinds[-1] == ("client", "SessionEnd")
+    assert all("ts" in e for e in events)
+    assert not any(e["message"]["type"] == "KeepAlive" for e in events)
+
+
+def test_ctrl_c_style_shutdown_is_clean(tmp_path):
+    speaker = RecordingSpeaker()
+    closed = {}
+
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = make_session(server, tmp_path, speaker=speaker, mic=FakeMic())
+            task = asyncio.create_task(session.run(agent.voice_driver))
+            await asyncio.sleep(0.3)
+            task.cancel()  # what asyncio.run does to the main task on Ctrl+C
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.wait_for(server.connection_closed.wait(), 2)
+            closed["leftover"] = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()
+                                  and "_handle" not in repr(t.get_coro())]
+    asyncio.run(scenario())
+    assert not closed["leftover"]  # no background job left running
+    last = transcript_events(tmp_path)[-1]["message"]
+    assert last == {"type": "SessionEnd", "reason": "interrupted"}
+
+
+# ---------- script file and audio buffer ----------
+
+def test_script_file_ignores_blank_lines_and_comments(tmp_path):
+    script = tmp_path / "s.txt"
+    script.write_text("# a comment\n\nHello there\n   \n  # indented comment\nWhat are your hours?\n")
+    assert agent.read_script_lines(script) == ["Hello there", "What are your hours?"]
+
+
+def test_speaker_buffer_plays_flushes_and_pads_with_silence():
+    speaker = Speaker()
+    speaker.play(b"\x01\x02\x03\x04\x05")  # odd length: the last byte is held back
+    assert speaker.buffered_seconds() == pytest.approx(4 / 48000)
+    out = bytearray(6)
+    speaker._fill(out, 3, None, None)
+    assert bytes(out) == b"\x01\x02\x03\x04\x00\x00"  # two samples, then silence
+    speaker.play(b"\x09" * 100)
+    speaker.flush()
+    assert speaker.buffered_seconds() == 0

@@ -1,13 +1,30 @@
-"""Shared configuration: where Deepgram lives, and how we read the API key."""
+"""Configuration: where Deepgram lives, how we read the API key, and the Settings message."""
 import os
+from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROMPT_FILE = PROJECT_ROOT / "prompts" / "prompt_v1.md"
 
 # Global Voice Agent endpoint (developers.deepgram.com/docs/build-a-voice-agent)
 AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"
+
+# Deepgram documents a 25,000 character limit for the prompt (managed LLMs)
+PROMPT_LIMIT = 25_000
+
+GREETING = ("Hello, thank you for calling Riverside Family Clinic. "
+            "This is Maya, the virtual assistant. How can I help you today?")
+
+# Defaults can be swapped without touching code: set DG_LISTEN_MODEL, DG_THINK_MODEL
+# or DG_SPEAK_MODEL in .env or your shell.
+DEFAULT_LISTEN_MODEL = "nova-3"
+DEFAULT_THINK_MODEL = "gpt-4o-mini"
+DEFAULT_SPEAK_MODEL = "aura-2-thalia-en"
+
+# Audio format shared by the mic, the speaker and the Settings message.
+SAMPLE_RATE = 24_000
 
 
 def load_api_key() -> str:
@@ -21,24 +38,74 @@ def auth_headers(api_key: str) -> dict:
     return {"Authorization": f"Token {api_key}"}
 
 
-def minimal_settings() -> dict:
-    """The smallest valid Settings message: enough to prove the connection works.
+def model_names() -> dict:
+    """Model names, with optional overrides from environment variables."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    return {
+        "listen": os.getenv("DG_LISTEN_MODEL") or DEFAULT_LISTEN_MODEL,
+        "think": os.getenv("DG_THINK_MODEL") or DEFAULT_THINK_MODEL,
+        "speak": os.getenv("DG_SPEAK_MODEL") or DEFAULT_SPEAK_MODEL,
+    }
 
-    The full version (prompt, tools, greeting) arrives in a later phase.
-    """
+
+def friendly_date(day: date) -> str:
+    """'Saturday, December 19, 2026'. Written by hand so the day has no leading zero."""
+    return f"{day:%A}, {day:%B} {day.day}, {day.year}"
+
+
+def load_prompt(path: Path = PROMPT_FILE, today: date | None = None) -> str:
+    """Read the prompt file and fill in {{PLACEHOLDERS}}."""
+    text = path.read_text(encoding="utf-8")
+    text = text.replace("{{TODAY}}", friendly_date(today or date.today()))
+    if "{{" in text:
+        # Catch typos early: an unfilled placeholder would be read aloud by the model.
+        raise ValueError(f"{path.name} still has an unfilled placeholder: {text[text.index('{{'):][:30]}")
+    if len(text) > PROMPT_LIMIT:
+        raise ValueError(f"Prompt is {len(text)} characters; Deepgram's limit is {PROMPT_LIMIT}.")
+    return text
+
+
+def audio_settings() -> dict:
+    return {
+        "input": {"encoding": "linear16", "sample_rate": SAMPLE_RATE},
+        # container "none" = raw PCM, so we can write the bytes straight to the speaker
+        "output": {"encoding": "linear16", "sample_rate": SAMPLE_RATE, "container": "none"},
+    }
+
+
+def build_settings(today: date | None = None) -> dict:
+    """The full Settings message: the first thing we send after the WebSocket opens."""
+    models = model_names()
     return {
         "type": "Settings",
-        "audio": {
-            "input": {"encoding": "linear16", "sample_rate": 24000},
-            "output": {"encoding": "linear16", "sample_rate": 24000, "container": "none"},
-        },
+        "tags": ["clinic-demo"],
+        "audio": audio_settings(),
         "agent": {
-            "language": "en",
-            "listen": {"provider": {"type": "deepgram", "model": "nova-3"}},
+            # agent.language is deprecated in the docs, and the listen model defaults to English.
+            "listen": {"provider": {"type": "deepgram", "model": models["listen"]}},
             "think": {
-                "provider": {"type": "open_ai", "model": "gpt-4o-mini", "temperature": 0.7},
+                "provider": {"type": "open_ai", "model": models["think"], "temperature": 0.7},
+                "prompt": load_prompt(today=today),
+                # No "functions" yet: tools arrive in a later phase.
+            },
+            "speak": {"provider": {"type": "deepgram", "model": models["speak"]}},
+            "greeting": GREETING,
+        },
+    }
+
+
+def minimal_settings() -> dict:
+    """The smallest valid Settings message. Used by the self-test to prove the connection works."""
+    models = model_names()
+    return {
+        "type": "Settings",
+        "audio": audio_settings(),
+        "agent": {
+            "listen": {"provider": {"type": "deepgram", "model": models["listen"]}},
+            "think": {
+                "provider": {"type": "open_ai", "model": models["think"]},
                 "prompt": "You are a test agent. Say hello.",
             },
-            "speak": {"provider": {"type": "deepgram", "model": "aura-2-thalia-en"}},
+            "speak": {"provider": {"type": "deepgram", "model": models["speak"]}},
         },
     }

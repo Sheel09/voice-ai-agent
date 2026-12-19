@@ -61,6 +61,22 @@ It prints one line per check:
 It checks your Python version, the installed packages, that your key is set (the key is never
 printed), the workbook, your audio devices, and finally a real connection to Deepgram.
 
+## Talk to Maya
+
+Put your key in `.env` first (see Setup), then pick a mode:
+
+| Command | What it does |
+|---------|--------------|
+| `python agent.py` | **Voice.** Speak into your microphone, Maya answers through your speaker. Press Ctrl+C to hang up. Wear headphones, otherwise Maya can hear herself. |
+| `python agent.py --text` | **Typing.** You type what the caller says, Maya's replies print as text. Type `/quit` to end. No audio hardware needed. |
+| `python agent.py --script scripts/first_call.txt` | **Replay.** Plays the caller lines from a file, one per line (blank lines and `#` comments are ignored). Works in Google Colab. |
+| add `--verbose` | Also prints the type of every message from Deepgram, which is handy for learning the protocol. |
+
+On screen you will see `CALLER:` and `MAYA:` lines, plus short `[bracketed]` notes for events such as
+"settings applied" or "caller started speaking". Every call is also saved as one JSON line per
+event in `transcripts/` (this folder is not committed). Maya has no access to schedules in this
+version: she can chat and answer questions about the clinic, but cannot book anything.
+
 ## Run the tests
 ```bash
 python -m pytest
@@ -69,7 +85,8 @@ Tests run offline and need no API key.
 
 ## Project layout
 ```
-agent.py      entry point (arrives in a later phase)
+agent.py      entry point: voice, --text and --script modes
+scripts/      sample caller scripts for --script
 kit/          the code you will read: settings, session, audio, sheets, tools ...
 prompts/      versioned prompts for Maya
 data/         clinic.xlsx (generated, not committed)

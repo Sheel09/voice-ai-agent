@@ -1,0 +1,6 @@
+# A sample caller. Lines starting with # and blank lines are ignored.
+What are your opening hours?
+
+Can I book an appointment with Dr. Rao tomorrow at ten?
+Are you a real person?
+Thanks, that is all.

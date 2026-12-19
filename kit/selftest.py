@@ -125,26 +125,10 @@ def check_handshake() -> Result:
     try:
         asyncio.run(_handshake(api_key))
     except Exception as error:
-        return "FAIL", "Deepgram handshake failed: " + _explain(error)[0], _explain(error)[1]
+        from kit.session import explain_error  # imported here so a missing package can't break the other checks
+        return "FAIL", "Deepgram handshake failed: " + explain_error(error), \
+            "Check your key and internet connection; see README.md."
     return "PASS", "Deepgram handshake: Welcome and SettingsApplied received", ""
-
-
-def _explain(error: Exception) -> tuple[str, str]:
-    """Turn a networking exception into (what happened, likely fix)."""
-    status = getattr(getattr(error, "response", None), "status_code", None)
-    if status in (401, 403):
-        return f"server said HTTP {status} (key rejected)", \
-            "Your API key is wrong or expired. Create a new one in the Deepgram console and update .env."
-    if status:
-        return f"server said HTTP {status}", "Try again in a minute; if it persists check status.deepgram.com."
-    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
-        return "timed out waiting for Deepgram", \
-            "Check your internet connection. Firewalls or VPNs sometimes block WebSockets."
-    if isinstance(error, OSError):
-        return f"cannot reach agent.deepgram.com ({type(error).__name__})", \
-            "Check your internet connection, VPN or proxy."
-    return f"{type(error).__name__}: {error}", \
-        "Re-run with a stable connection. If it repeats, share this line with your instructor."
 
 
 CHECKS = [check_python, check_packages, check_websockets_version, check_api_key,
