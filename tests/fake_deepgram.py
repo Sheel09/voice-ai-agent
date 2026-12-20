@@ -103,6 +103,9 @@ class FakeDeepgram:
         for function in agent["think"].get("functions", []):
             if not {"name", "description", "parameters"} <= function.keys():
                 return f"function {function.get('name')} is incomplete"
+            # A real server said exactly this when we sent the filler fields without Think Live.
+            if "think_live" not in agent and any(k.startswith(("initial_agent_filler", "agent_filler")) for k in function):
+                return f"Function '{function['name']}': agent filler needs agent.think_live"
         audio = settings.get("audio", {})
         if audio.get("input", {}).get("encoding") != "linear16":
             return "audio.input.encoding must be linear16"

@@ -45,6 +45,12 @@ def test_definitions_use_the_agreed_format():
         assert "endpoint" not in tool  # client-side function
 
 
+def test_definitions_for_settings_drop_the_filler_fields_unless_asked():
+    for tool in tools.tool_definitions():
+        assert not any(k in tool for k in ("initial_agent_filler", "agent_filler_max_count", "agent_filler_interval_ms"))
+    assert all("agent_filler_max_count" in tool for tool in tools.tool_definitions(filler=True))
+
+
 def test_definitions_are_copies():
     tools.tool_definitions()[0]["name"] = "changed"
     assert tools.TOOLS[0]["name"] == "check_availability"

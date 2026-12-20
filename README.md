@@ -73,6 +73,7 @@ Put your key in `.env` first (see Setup), then pick a mode:
 | `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v4). v1 knows no schedule, v2 can only read it, v3 can also book, v4 adds edge-case and failure handling. Add `--no-tools` to compare Maya with and without tools. |
 | `--chaos MODE` | Break the tools on purpose to practise failure handling: `locked`, `slow`, `error`, `flaky` or `garbage` (also settable with the `CHAOS_MODE` environment variable). A banner shows which mode is active. |
 | `--tool-timeout SECONDS` | How long to wait for a tool before giving up (default 8). Try `--chaos slow --tool-timeout 2`. |
+| `--think-live` | Turns on Deepgram's Think Live (spoken filler while a tool runs). Off by default: it also adds backchannels and presence checks, and it has not been tried against the live server here. |
 | add `--verbose` | Also prints the type of every message from Deepgram, which is handy for learning the protocol. |
 
 On screen you will see `CALLER:` and `MAYA:` lines, plus short `[bracketed]` notes for events such as

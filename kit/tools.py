@@ -130,8 +130,22 @@ TOOLS += [
 ]
 
 
-def tool_definitions() -> list[dict]:
-    return copy.deepcopy(TOOLS)  # a copy, so nobody can change the originals by accident
+FILLER_KEYS = tuple(FILLER)
+
+
+def tool_definitions(filler: bool = False) -> list[dict]:
+    """Copies of the tool definitions, ready for Settings.
+
+    The three agent_filler fields are only accepted by Deepgram when agent.think_live is also set
+    (a real server answered INVALID_SETTINGS "agent filler needs agent.think_live" without it),
+    so they are left out unless filler=True.
+    """
+    definitions = copy.deepcopy(TOOLS)  # a copy, so nobody can change the originals by accident
+    if not filler:
+        for definition in definitions:
+            for key in FILLER_KEYS:
+                definition.pop(key)
+    return definitions
 
 
 # ---------- doctors ----------

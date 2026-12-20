@@ -104,3 +104,31 @@ def test_v3_prompt_has_the_confirmation_gate():
     for phrase in ("Confirmation gate", "Is that correct?", "clear yes", "only after the tool returns success",
                    "demonstration booking", "Tool rules"):
         assert phrase in prompt
+
+
+FILLER = ("initial_agent_filler", "agent_filler_max_count", "agent_filler_interval_ms")
+
+
+def test_default_settings_leave_out_agent_filler():
+    """Regression: a real Deepgram server rejected these fields (INVALID_SETTINGS) without think_live."""
+    agent = settings.build_settings(today=TODAY)["agent"]
+    assert "think_live" not in agent
+    for function in agent["think"]["functions"]:
+        assert not any(key in function for key in FILLER)
+
+
+def test_think_live_is_opt_in_and_brings_the_filler_fields_with_it():
+    agent = settings.build_settings(today=TODAY, think_live=True)["agent"]
+    assert agent["think_live"] == {"provider": {"type": "deepgram", "version": "v1"}}
+    for function in agent["think"]["functions"]:
+        assert (function["initial_agent_filler"], function["agent_filler_max_count"],
+                function["agent_filler_interval_ms"]) == (False, 3, 5000)
+
+
+def test_the_fake_server_rejects_filler_without_think_live():
+    from tests.fake_deepgram import FakeDeepgram
+    broken = settings.build_settings(today=TODAY, think_live=True)
+    del broken["agent"]["think_live"]
+    assert "needs agent.think_live" in FakeDeepgram.validate_settings(broken)
+    assert FakeDeepgram.validate_settings(settings.build_settings(today=TODAY, think_live=True)) == ""
+    assert FakeDeepgram.validate_settings(settings.build_settings(today=TODAY)) == ""

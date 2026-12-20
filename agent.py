@@ -43,6 +43,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--tool-timeout", type=float, metavar="SECONDS",
                         default=env_float("TOOL_TIMEOUT_S", TOOL_TIMEOUT_S),
                         help="give up on a tool after this long (default: %(default)s)")
+    parser.add_argument("--think-live", action="store_true",
+                        help="turn on Deepgram Think Live (spoken filler during slow tools; untested here)")
     parser.add_argument("--no-tools", action="store_true", help="do not give Maya any tools (compare with phase 1)")
     parser.add_argument("--verbose", action="store_true", help="print every server message type")
     return parser.parse_args(argv)
@@ -118,7 +120,8 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
         print(chaos.banner(), flush=True)  # nobody should mistake a broken demo for a real bug
     transcript = Transcript()
     session = Session(
-        build_settings(prompt_file=resolve_prompt(args.prompt), with_tools=not args.no_tools), api_key,
+        build_settings(prompt_file=resolve_prompt(args.prompt), with_tools=not args.no_tools,
+                       think_live=args.think_live), api_key,
         speaker=NullSpeaker() if text_mode else Speaker(),
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,

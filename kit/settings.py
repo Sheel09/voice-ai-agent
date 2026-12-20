@@ -83,7 +83,8 @@ def audio_settings() -> dict:
     }
 
 
-def build_settings(today: date | None = None, prompt_file: Path | None = None, with_tools: bool = True) -> dict:
+def build_settings(today: date | None = None, prompt_file: Path | None = None, with_tools: bool = True,
+                   think_live: bool = False) -> dict:
     """The full Settings message: the first thing we send after the WebSocket opens."""
     from kit.tools import tool_definitions  # imported here: tools.py itself imports from this package
     models = model_names()
@@ -104,7 +105,11 @@ def build_settings(today: date | None = None, prompt_file: Path | None = None, w
     }
     if with_tools:
         # No "endpoint" key on a function means "client-side": we run it, not Deepgram.
-        settings["agent"]["think"]["functions"] = tool_definitions()
+        settings["agent"]["think"]["functions"] = tool_definitions(filler=think_live)
+    if think_live:
+        # Think Live adds spoken filler during slow tools, but also backchannels, presence checks and
+        # frustration detection, so it is opt-in. Needed for the agent_filler_* tool fields.
+        settings["agent"]["think_live"] = {"provider": {"type": "deepgram", "version": "v1"}}
     return settings
 
 
