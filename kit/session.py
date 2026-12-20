@@ -15,10 +15,10 @@ from datetime import datetime
 from pathlib import Path
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from kit.settings import AGENT_URL, PROJECT_ROOT, auth_headers
-from kit.tools import run_tool
+from kit.tools import TOOL_TIMEOUT_S, failure_reason, run_tool, timeout_result
 
 KEEPALIVE_INTERVAL_S = 8       # Deepgram: one KeepAlive every 8 s while no audio is sent
 AUDIO_DONE_TIMEOUT_S = 30      # don't wait forever for a reply in text mode
@@ -28,7 +28,17 @@ SPEAKER_LABELS = {"user": "CALLER", "assistant": "MAYA"}
 
 
 class SessionError(RuntimeError):
-    """The conversation could not start or the server rejected it."""
+    """The call could not start, or it ended because of an error. agent.py turns this into exit code 1."""
+
+
+# What to try for the Error codes a beginner is most likely to meet (codes from Deepgram's docs).
+ERROR_HINTS = {
+    "INVALID_SETTINGS": "Check the DG_LISTEN_MODEL / DG_THINK_MODEL / DG_SPEAK_MODEL values in .env.",
+    "CLIENT_MESSAGE_TIMEOUT": "Deepgram heard nothing from us for too long. Check your connection and try again.",
+    "FAILED_TO_THINK": "The language model did not answer. Try again, or try another DG_THINK_MODEL.",
+    "FAILED_TO_SPEAK": "The voice did not answer. Try again, or try another DG_SPEAK_MODEL.",
+    "MAXIMUM_SESSION_LENGTH_REACHED": "Calls are limited to two hours. Start a new call.",
+}
 
 
 def explain_error(error: Exception) -> str:
@@ -69,7 +79,8 @@ class Transcript:
 class Session:
     def __init__(self, settings: dict, api_key: str, speaker, transcript: Transcript, *,
                  mic=None, verbose: bool = False, url: str = AGENT_URL,
-                 keepalive_s: float = KEEPALIVE_INTERVAL_S, tool_runner=run_tool):
+                 keepalive_s: float = KEEPALIVE_INTERVAL_S, tool_runner=run_tool,
+                 tool_timeout_s: float = TOOL_TIMEOUT_S):
         self.settings = settings
         self.api_key = api_key
         self.speaker = speaker
@@ -79,6 +90,8 @@ class Session:
         self.url = url
         self.keepalive_s = keepalive_s
         self.tool_runner = tool_runner      # swappable in tests
+        self.tool_timeout_s = tool_timeout_s
+        self.server_error: dict | None = None  # set when Deepgram sends an Error
         self._calls: dict[str, asyncio.Task] = {}  # function calls we are working on, by id
         self.ws = None
         self.request_id = None
@@ -96,6 +109,12 @@ class Session:
 
     def problem(self, kind: str, data: dict) -> None:
         print(f"!! {kind} {data.get('code', '')}: {data.get('description', data)}", flush=True)
+
+    def failure(self, kind: str, reason: str, **details) -> None:
+        """Make a failure visible: one '!!' line on screen and one entry in the transcript."""
+        self.transcript.log("failure", {"kind": kind, "reason": reason, **details})
+        tool = details.get("tool")
+        print(f"!! {kind.upper().replace('_', ' ')}{f' ({tool})' if tool else ''}: {reason}", flush=True)
 
     # ---------- sending ----------
 
@@ -185,23 +204,47 @@ class Session:
                 task.cancel()
             self.info(f"function call {call.get('name')} cancelled by the server")
 
+    async def _run_tool_safely(self, name: str, raw_arguments: str):
+        """Run the tool in a thread with a time limit.
+
+        Always returns (result, failure_reason_or_None), whatever happens, so there is something to send back.
+        """
+        try:
+            # A thread, because reading or writing the workbook is blocking work.
+            result = await asyncio.wait_for(asyncio.to_thread(self.tool_runner, name, raw_arguments),
+                                            self.tool_timeout_s)
+            return result, failure_reason(result)
+        except asyncio.TimeoutError:
+            # The thread cannot be killed; it may finish later. Writes are idempotent, so a retry is safe.
+            return timeout_result(), f"timeout after {self.tool_timeout_s:g}s"
+        except Exception as error:  # run_tool never raises, but a custom runner might
+            return ({"status": "error", "simulation": True, "message": "The tool failed unexpectedly."},
+                    f"{type(error).__name__} in the tool runner")
+
     async def _answer_function_call(self, call: dict) -> None:
         name, call_id = call.get("name", "?"), call.get("id")
         raw_arguments = call.get("arguments") or "{}"  # a JSON *string*, not an object
         print(f"TOOL -> {name} {raw_arguments}", flush=True)
         started = time.perf_counter()
-        # A thread, because reading the workbook is blocking work.
-        result = await asyncio.to_thread(self.tool_runner, name, raw_arguments)
+        result, reason = await self._run_tool_safely(name, raw_arguments)
         elapsed_ms = round((time.perf_counter() - started) * 1000)
-        print(f"TOOL <- {name} {result.get('status')} ({elapsed_ms} ms) {json.dumps(result)[:160]}", flush=True)
+
+        content = result if isinstance(result, str) else json.dumps(result)  # content must be a string
+        status = result.get("status") if isinstance(result, dict) else "UNREADABLE"
+        print(f"TOOL <- {name} {status} ({elapsed_ms} ms) {content[:160]}", flush=True)
         self.transcript.log("tool", {"name": name, "id": call_id, "arguments": raw_arguments,
                                      "result": result, "duration_ms": elapsed_ms})
-        await self.send_json({"type": "FunctionCallResponse", "id": call_id, "name": name,
-                              "content": json.dumps(result)})  # content must be a string
+        if reason:
+            self.failure("tool_failed", reason, tool=name)
+        try:
+            await self.send_json({"type": "FunctionCallResponse", "id": call_id, "name": name, "content": content})
+        except ConnectionClosed:
+            self.failure("connection_lost", "could not send the tool result", tool=name)
         self._calls.pop(call_id, None)
 
     def on_Error(self, data):
         self.problem("ERROR", data)
+        self.server_error = data  # Error is fatal: receive_loop ends the call
 
     def on_Warning(self, data):
         self.problem("WARNING", data)
@@ -216,21 +259,35 @@ class Session:
         try:
             async for message in self.ws:
                 self.handle(message)
-        except ConnectionClosed:
-            pass
-        self.info("connection closed by the server")
+                if self.server_error:
+                    code = self.server_error.get("code", "?")
+                    self.failure("server_error", f"{code}: {self.server_error.get('description')}")
+                    hint = ERROR_HINTS.get(code, "")
+                    raise SessionError(f"Deepgram ended the call with an error ({code}). {hint}".strip())
+        except ConnectionClosedError as error:
+            # No proper goodbye from the server: the network dropped or Deepgram crashed.
+            self.failure("connection_lost", str(error))
+            raise SessionError("The connection to Deepgram was lost, so the call has ended. "
+                               "Check your internet connection, then start a new call.") from error
+        self.info("Deepgram closed the connection")
 
     # ---------- background jobs ----------
 
     async def mic_loop(self) -> None:
-        async for block in self.mic.chunks():
-            await self.ws.send(block)
+        try:
+            async for block in self.mic.chunks():
+                await self.ws.send(block)
+        except ConnectionClosed:
+            await asyncio.Event().wait()  # let receive_loop explain what happened
 
     async def keepalive_loop(self) -> None:
         # In text mode no audio flows, so without this the server would hang up.
-        while True:
-            await asyncio.sleep(self.keepalive_s)
-            await self.send_json({"type": "KeepAlive"})
+        try:
+            while True:
+                await asyncio.sleep(self.keepalive_s)
+                await self.send_json({"type": "KeepAlive"})
+        except ConnectionClosed:
+            await asyncio.Event().wait()  # let receive_loop explain what happened
 
     # ---------- lifecycle ----------
 

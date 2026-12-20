@@ -9,6 +9,7 @@ Everything here is a simulation: the clinic, doctors and callers are fictional.
 """
 import argparse
 import asyncio
+import os
 import sys
 import threading
 from functools import partial
@@ -17,9 +18,16 @@ from pathlib import Path
 from kit.audio import AudioUnavailable, MicCapture, NullSpeaker, Speaker
 from kit.session import Session, SessionError, Transcript, explain_error
 from kit.settings import DEFAULT_PROMPT, build_settings, load_api_key, resolve_prompt
-from kit.tools import data_warning, run_tool
+from kit.tools import CHAOS_MODES, TOOL_TIMEOUT_S, data_warning, make_chaos, run_tool
 
 QUIT_WORDS = {"/quit", "quit", "exit"}
+
+
+def env_float(name: str, fallback: float) -> float:
+    try:
+        return float(os.getenv(name) or fallback)
+    except ValueError:
+        return fallback  # a typo in .env should not crash start-up
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -30,6 +38,11 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="the caller's (fictional) phone number; saved on bookings, e.g. 9000000003")
     parser.add_argument("--prompt", default=DEFAULT_PROMPT, metavar="V|FILE",
                         help="prompt to use: a version like v1 or v2, or a file path (default: %(default)s)")
+    parser.add_argument("--chaos", metavar="MODE", default=os.getenv("CHAOS_MODE"),
+                        help="break the tools on purpose: " + ", ".join(CHAOS_MODES) + " (or set CHAOS_MODE)")
+    parser.add_argument("--tool-timeout", type=float, metavar="SECONDS",
+                        default=env_float("TOOL_TIMEOUT_S", TOOL_TIMEOUT_S),
+                        help="give up on a tool after this long (default: %(default)s)")
     parser.add_argument("--no-tools", action="store_true", help="do not give Maya any tools (compare with phase 1)")
     parser.add_argument("--verbose", action="store_true", help="print every server message type")
     return parser.parse_args(argv)
@@ -100,18 +113,25 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
     else:
         driver = text_driver if args.text else voice_driver
 
+    chaos = make_chaos(args.chaos)
+    if chaos:
+        print(chaos.banner(), flush=True)  # nobody should mistake a broken demo for a real bug
     transcript = Transcript()
     session = Session(
         build_settings(prompt_file=resolve_prompt(args.prompt), with_tools=not args.no_tools), api_key,
         speaker=NullSpeaker() if text_mode else Speaker(),
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,
-        tool_runner=partial(run_tool, caller=args.caller),
+        tool_runner=partial(run_tool, caller=args.caller, chaos=chaos), tool_timeout_s=args.tool_timeout,
     )
     session.info(f"transcript: {transcript.path}")
     if warning := data_warning():
         session.info(f"data: {warning}")
-    await session.run(driver)
+    try:
+        await session.run(driver)
+    finally:
+        if chaos:
+            chaos.stop()  # wake any slow tool so Ctrl+C is not held up
 
 
 def main(argv=None) -> int:
@@ -119,6 +139,12 @@ def main(argv=None) -> int:
     # Some Windows consoles cannot print every character; show "?" instead of crashing.
     sys.stdout.reconfigure(errors="replace")
 
+    if args.chaos and args.chaos.lower() not in ("off", "none") and args.chaos.lower() not in CHAOS_MODES:
+        print(f"Unknown chaos mode '{args.chaos}'. Choose one of: {', '.join(CHAOS_MODES)}.")
+        return 2
+    if args.tool_timeout <= 0:
+        print("--tool-timeout must be more than zero.")
+        return 2
     args.caller = "".join(ch for ch in args.caller if ch.isdigit())  # keep digits only
 
     api_key = load_api_key()

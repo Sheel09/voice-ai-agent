@@ -15,11 +15,14 @@ Dates the caller may say, parsed by parse_date() against today's date:
 import copy
 import json
 import re
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from kit import sheets
 
+TOOL_TIMEOUT_S = 8    # how long the session waits for any tool before giving up
+WRITE_TOOLS = {"book_appointment", "reschedule_appointment", "cancel_appointment"}
 MAX_DAYS_AHEAD = 14   # the workbook only holds the next fourteen days
 MAX_TIMES = 5         # how many free times we return
 
@@ -336,6 +339,78 @@ def check_appointment(args: dict, ctx: Context) -> dict:
                    appointment_status=appointment["status"])
 
 
+# ---------- chaos: deliberately break the tools to practise failure handling ----------
+
+CHAOS_MODES = {
+    "locked": "every write behaves as if clinic.xlsx is locked (open in Excel)",
+    "slow": "every tool call takes 6 seconds to answer",
+    "error": "every tool call fails: 'The scheduling system is temporarily unavailable.'",
+    "flaky": "the first call to each tool fails, the retry works",
+    "garbage": "the first tool answer is not valid JSON (once)",
+}
+GARBAGE_RESULT = "{status: success?? <<corrupted-response 0x7f>> free_times=["
+
+
+class Chaos:
+    """Breaks tools on purpose. It sits inside run_tool, so the session and agent code never change."""
+
+    def __init__(self, mode: str, slow_s: float = 6.0):
+        if mode not in CHAOS_MODES:
+            raise ValueError(f"Unknown chaos mode '{mode}'. Choose one of: {', '.join(CHAOS_MODES)}.")
+        self.mode, self.slow_s = mode, slow_s
+        self._lock = threading.Lock()
+        self._failed_tools: set[str] = set()   # flaky: tools that already had their one failure
+        self._garbage_sent = False
+        self._stop = threading.Event()         # lets Ctrl+C interrupt a slow call
+
+    def blocks_write(self, tool: str) -> bool:
+        return self.mode == "locked" and tool in WRITE_TOOLS
+
+    def intercept(self, tool: str):
+        """Called before every tool. Returns a replacement result, or None to run the real tool."""
+        if self.mode == "slow":
+            self._stop.wait(self.slow_s)
+        elif self.mode == "error":
+            return _result("error", message="The scheduling system is temporarily unavailable.")
+        elif self.mode == "flaky":
+            with self._lock:
+                first_time = tool not in self._failed_tools
+                self._failed_tools.add(tool)
+            if first_time:
+                return _result("error", message="The scheduling system hit a temporary problem. Please retry.")
+        elif self.mode == "garbage":
+            with self._lock:
+                first_time, self._garbage_sent = not self._garbage_sent, True
+            if first_time:
+                return GARBAGE_RESULT
+        return None
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def banner(self) -> str:
+        line = "=" * 64
+        return f"{line}\n  CHAOS MODE: {self.mode}  -  {CHAOS_MODES[self.mode]}\n{line}"
+
+
+def make_chaos(mode: str | None) -> "Chaos | None":
+    """None, '' or 'off' means no chaos."""
+    return None if not mode or mode.lower() in ("off", "none") else Chaos(mode.lower())
+
+
+def timeout_result() -> dict:
+    return _result("error", message="The system took too long to respond.")
+
+
+def failure_reason(result) -> str | None:
+    """Why a tool result counts as a failure (for the transcript), or None if it is fine."""
+    if not isinstance(result, dict):
+        return "non_json_result"
+    if result.get("reason"):
+        return result["reason"]
+    return result.get("message", "error") if result.get("status") == "error" else None
+
+
 # ---------- write handlers ----------
 # Each one does its check AND its write inside ONE transaction, so another call can never
 # slip in between "the slot is free" and "now it is booked".
@@ -506,18 +581,25 @@ HANDLERS = {
 
 
 def run_tool(name: str, arguments: str, today: date | None = None, caller: str = "",
-             now: datetime | None = None) -> dict:
-    """Run one tool call. `arguments` is the JSON string Deepgram sends. Never raises."""
+             now: datetime | None = None, chaos: Chaos | None = None) -> dict:
+    """Run one tool call. `arguments` is the JSON string Deepgram sends. Never raises.
+
+    Normally returns a dict. Only chaos mode 'garbage' returns a broken string, on purpose.
+    """
     handler = HANDLERS.get(name)
     if handler is None:
         return _result("error", message=f"Unknown tool '{name}'.")
+    if chaos and (replacement := chaos.intercept(name)) is not None:
+        return replacement
     try:
         args = json.loads(arguments) if arguments and arguments.strip() else {}
     except json.JSONDecodeError:
-        return _result("error", message="The tool arguments were not valid JSON.")
+        return _result("invalid_request", reason="bad_arguments", message="The tool arguments were not valid JSON.")
     if not isinstance(args, dict):
-        return _result("error", message="The tool arguments must be a JSON object.")
+        return _result("invalid_request", reason="bad_arguments", message="The tool arguments must be a JSON object.")
     try:
+        if chaos and chaos.blocks_write(name):
+            raise sheets.WorkbookLocked(sheets.DATA_FILE)  # exactly what a real locked file would raise
         return handler(args, Context(today or date.today(), caller, now))
     except sheets.WorkbookLocked:
         return _result("error", reason="workbook_locked",
@@ -525,7 +607,7 @@ def run_tool(name: str, arguments: str, today: date | None = None, caller: str =
     except sheets.DataError as error:
         return _result("error", message=f"The clinic schedule is not available right now. ({error})")
     except Exception as error:  # a bug in a handler must never crash the call
-        return _result("error", message=f"The tool failed ({type(error).__name__}).")
+        return _result("error", reason="handler_exception", message=f"The tool failed ({type(error).__name__}).")
 
 
 def data_warning(today: date | None = None) -> str:

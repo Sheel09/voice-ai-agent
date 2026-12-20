@@ -126,7 +126,7 @@ def test_verbose_prints_every_message_type(tmp_path, capsys):
         assert f"<- {kind}" in out
 
 
-def test_error_and_warning_are_shown_clearly(tmp_path, capsys):
+def test_warning_is_shown_and_the_call_continues(tmp_path, capsys):
     async def scenario():
         async with FakeDeepgram() as server:
             session = make_session(server, tmp_path)
@@ -134,13 +134,12 @@ def test_error_and_warning_are_shown_clearly(tmp_path, capsys):
             async def driver(s):
                 await s.wait_agent_done()
                 await server.push({"type": "Warning", "code": "SLOW_THINK_REQUEST", "description": "slow"})
-                await server.push({"type": "Error", "code": "FAILED_TO_THINK", "description": "no llm"})
                 await asyncio.sleep(0.2)
+                await s.say("still here?")
             await session.run(driver)
     asyncio.run(scenario())
     out = capsys.readouterr().out
-    assert "!! WARNING SLOW_THINK_REQUEST: slow" in out
-    assert "!! ERROR FAILED_TO_THINK: no llm" in out
+    assert "!! WARNING SLOW_THINK_REQUEST: slow" in out and "Fake reply to: still here?" in out
 
 
 # ---------- barge-in, audio, keep-alive ----------
@@ -312,7 +311,7 @@ def test_unknown_tool_gets_an_error_response(tmp_path, monkeypatch):
 
 def test_garbage_arguments_do_not_crash_the_call(tmp_path, monkeypatch):
     (response,) = function_call_scenario(tmp_path, monkeypatch, [request("fc_4", "check_appointment", "{oops")])
-    assert json.loads(response["content"])["status"] == "error"
+    assert json.loads(response["content"])["status"] == "invalid_request"
 
 
 def test_server_side_functions_are_ignored(tmp_path, monkeypatch):

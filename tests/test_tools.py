@@ -187,8 +187,9 @@ def test_unknown_tool_is_an_error(workbook):
 
 
 @pytest.mark.parametrize("arguments", ["{not json", "[1, 2]", "42"])
-def test_bad_arguments_are_an_error_not_a_crash(workbook, arguments):
-    assert tools.run_tool("check_availability", arguments, today=TODAY)["status"] == "error"
+def test_malformed_arguments_are_an_invalid_request_not_a_crash(workbook, arguments):
+    result = tools.run_tool("check_availability", arguments, today=TODAY)
+    assert result["status"] == "invalid_request" and result["reason"] == "bad_arguments"
 
 
 def test_empty_arguments_are_an_invalid_request(workbook):

@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PROMPT_DIR = PROJECT_ROOT / "prompts"
-DEFAULT_PROMPT = "v3"
+DEFAULT_PROMPT = "v4"
 
 # Global Voice Agent endpoint (developers.deepgram.com/docs/build-a-voice-agent)
 AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"

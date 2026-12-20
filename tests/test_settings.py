@@ -29,7 +29,7 @@ def test_prompt_choice_by_version_or_path(tmp_path):
     assert settings.resolve_prompt("v1").name == "prompt_v1.md"
     assert settings.resolve_prompt("2").name == "prompt_v2.md"
     assert settings.resolve_prompt(str(tmp_path / "x.md")) == tmp_path / "x.md"
-    assert settings.DEFAULT_PROMPT == "v3"
+    assert settings.DEFAULT_PROMPT == "v4"
 
 
 def test_v2_prompt_has_tool_rules_and_no_schedule_denial():

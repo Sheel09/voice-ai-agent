@@ -70,7 +70,9 @@ Put your key in `.env` first (see Setup), then pick a mode:
 | `python agent.py` | **Voice.** Speak into your microphone, Maya answers through your speaker. Press Ctrl+C to hang up. Wear headphones, otherwise Maya can hear herself. |
 | `python agent.py --text` | **Typing.** You type what the caller says, Maya's replies print as text. Type `/quit` to end. No audio hardware needed. |
 | `python agent.py --script scripts/first_call.txt` | **Replay.** Plays the caller lines from a file, one per line (blank lines and `#` comments are ignored). Works in Google Colab. |
-| `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v3). v1 knows no schedule, v2 can only read it, v3 can also book. Add `--no-tools` to compare Maya with and without tools. |
+| `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v4). v1 knows no schedule, v2 can only read it, v3 can also book, v4 adds edge-case and failure handling. Add `--no-tools` to compare Maya with and without tools. |
+| `--chaos MODE` | Break the tools on purpose to practise failure handling: `locked`, `slow`, `error`, `flaky` or `garbage` (also settable with the `CHAOS_MODE` environment variable). A banner shows which mode is active. |
+| `--tool-timeout SECONDS` | How long to wait for a tool before giving up (default 8). Try `--chaos slow --tool-timeout 2`. |
 | add `--verbose` | Also prints the type of every message from Deepgram, which is handy for learning the protocol. |
 
 On screen you will see `CALLER:` and `MAYA:` lines, plus short `[bracketed]` notes for events such as
@@ -94,6 +96,12 @@ writes will fail with a "workbook is locked" message (Windows locks open files).
 asked for) and `TOOL <-` (what the tool answered) lines. Try `python agent.py --script scripts/availability_call.txt` or `scripts/booking_call.txt`.
 The schedule covers the next 14 days from the day you ran `make_data.py`; if Maya says the data is out
 of date, run `python make_data.py --yes`.
+
+### When things go wrong
+Failures are made visible: a `!!` line on screen (for example `!! TOOL FAILED (book_appointment): workbook_locked`)
+and a `failure` entry in the transcript with the tool name and the reason. If Deepgram sends an error, or the
+connection drops, the program says so in plain words and exits with code 1.
+`docs/edge_cases.md` is a handout listing every edge case, who handles it, and how to trigger it.
 
 ## Run the tests
 ```bash

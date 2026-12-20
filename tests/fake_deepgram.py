@@ -40,6 +40,10 @@ class FakeDeepgram:
         """Send an extra server event to the connected client (e.g. UserStartedSpeaking)."""
         await self._ws.send(json.dumps(message))
 
+    def drop(self) -> None:
+        """Cut the TCP connection without a proper WebSocket goodbye (like a network failure)."""
+        self._ws.transport.abort()
+
     async def _send(self, ws, message: dict) -> None:
         await ws.send(json.dumps(message))
 
