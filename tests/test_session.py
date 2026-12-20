@@ -245,3 +245,81 @@ def test_speaker_buffer_plays_flushes_and_pads_with_silence():
     speaker.play(b"\x09" * 100)
     speaker.flush()
     assert speaker.buffered_seconds() == 0
+
+
+# ---------- function calls (phase 2) ----------
+
+def function_call_scenario(tmp_path, monkeypatch, requests, cancel_first=False):
+    """Server sends FunctionCallRequest(s) after the greeting; returns the FunctionCallResponses it got."""
+    from datetime import date
+    from functools import partial
+
+    import make_data
+    from kit import sheets, tools
+    workbook = tmp_path / "clinic.xlsx"
+    make_data.build_workbook(date(2026, 12, 19)).save(workbook)
+    monkeypatch.setattr(sheets, "DATA_FILE", workbook)
+
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = Session(settings.build_settings(), API_KEY, RecordingSpeaker(), Transcript(tmp_path / "t"),
+                              url=server.url, tool_runner=partial(tools.run_tool, today=date(2026, 12, 19)))
+
+            async def driver(s):
+                await s.wait_agent_done()
+                await server.push({"type": "FunctionCallRequest", "functions": requests})
+                if cancel_first:
+                    await server.push({"type": "FunctionCallCancelled", "functions": [{"id": requests[0]["id"], "name": requests[0]["name"]}]})
+                await asyncio.sleep(0.5)
+            await session.run(driver)
+            return server
+    server = asyncio.run(scenario())
+    return [m for m in server.received if m["type"] == "FunctionCallResponse"]
+
+
+def request(call_id, name, arguments, client_side=True):
+    return {"id": call_id, "name": name, "arguments": arguments, "client_side": client_side}
+
+
+def test_function_call_is_answered_with_json_string_content(tmp_path, monkeypatch, capsys):
+    (response,) = function_call_scenario(tmp_path, monkeypatch, [
+        request("fc_1", "check_availability", json.dumps({"doctor_or_service": "rao", "date": "2026-12-21"}))])
+    assert response["type"] == "FunctionCallResponse" and response["id"] == "fc_1"
+    assert response["name"] == "check_availability"
+    assert isinstance(response["content"], str)  # Deepgram wants a string, not an object
+    result = json.loads(response["content"])
+    assert result["status"] == "success" and result["free_times"][0] == "09:30" and result["simulation"] is True
+    out = capsys.readouterr().out
+    assert 'TOOL -> check_availability {"doctor_or_service": "rao"' in out
+    assert "TOOL <- check_availability success" in out
+
+
+def test_function_call_is_logged_in_the_transcript(tmp_path, monkeypatch):
+    function_call_scenario(tmp_path, monkeypatch, [request("fc_2", "check_appointment", '{"confirmation_code": "bk-301"}')])
+    (path,) = (tmp_path / "t").glob("*.jsonl")
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    (tool_event,) = [e for e in events if e["source"] == "tool"]
+    assert tool_event["message"]["name"] == "check_appointment"
+    assert tool_event["message"]["result"]["patient_first_name"] == "Aarav"
+    assert ("client", "FunctionCallResponse") in [(e["source"], e["message"].get("type")) for e in events]
+    assert "9000000001" not in path.read_text()  # no phone numbers in transcripts
+
+
+def test_unknown_tool_gets_an_error_response(tmp_path, monkeypatch):
+    (response,) = function_call_scenario(tmp_path, monkeypatch, [request("fc_3", "delete_clinic", "{}")])
+    assert json.loads(response["content"])["status"] == "error"
+
+
+def test_garbage_arguments_do_not_crash_the_call(tmp_path, monkeypatch):
+    (response,) = function_call_scenario(tmp_path, monkeypatch, [request("fc_4", "check_appointment", "{oops")])
+    assert json.loads(response["content"])["status"] == "error"
+
+
+def test_server_side_functions_are_ignored(tmp_path, monkeypatch):
+    assert function_call_scenario(tmp_path, monkeypatch, [request("fc_5", "end_call", "{}", client_side=False)]) == []
+
+
+def test_cancelled_function_call_gets_no_response(tmp_path, monkeypatch):
+    responses = function_call_scenario(tmp_path, monkeypatch, [request("fc_6", "check_availability", "{}")],
+                                       cancel_first=True)
+    assert responses == []

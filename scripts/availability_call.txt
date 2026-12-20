@@ -1,0 +1,6 @@
+# Exercises both tools. Lines starting with # are ignored.
+Hi, is Dr. Rao free on Monday?
+What about Tuesday morning?
+Can you check my appointment? The code is B K three oh one.
+What about code B K nine nine nine?
+Is the clinic open on Sunday?

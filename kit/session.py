@@ -10,6 +10,7 @@ and every non-audio message is also written to transcripts/<timestamp>.jsonl.
 """
 import asyncio
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from kit.settings import AGENT_URL, PROJECT_ROOT, auth_headers
+from kit.tools import run_tool
 
 KEEPALIVE_INTERVAL_S = 8       # Deepgram: one KeepAlive every 8 s while no audio is sent
 AUDIO_DONE_TIMEOUT_S = 30      # don't wait forever for a reply in text mode
@@ -67,7 +69,7 @@ class Transcript:
 class Session:
     def __init__(self, settings: dict, api_key: str, speaker, transcript: Transcript, *,
                  mic=None, verbose: bool = False, url: str = AGENT_URL,
-                 keepalive_s: float = KEEPALIVE_INTERVAL_S):
+                 keepalive_s: float = KEEPALIVE_INTERVAL_S, tool_runner=run_tool):
         self.settings = settings
         self.api_key = api_key
         self.speaker = speaker
@@ -76,6 +78,8 @@ class Session:
         self.verbose = verbose
         self.url = url
         self.keepalive_s = keepalive_s
+        self.tool_runner = tool_runner      # swappable in tests
+        self._calls: dict[str, asyncio.Task] = {}  # function calls we are working on, by id
         self.ws = None
         self.request_id = None
         self._agent_done = asyncio.Event()   # set whenever AgentAudioDone arrives
@@ -165,6 +169,37 @@ class Session:
     def on_AgentAudioDone(self, data):
         self._agent_done.set()
 
+    def on_FunctionCallRequest(self, data):
+        for call in data.get("functions", []):
+            if not call.get("client_side"):
+                self.info(f"server-side function {call.get('name')} (nothing for us to do)")
+                continue
+            # A separate task, so a slow tool never stops us reading audio.
+            self._calls[call["id"]] = asyncio.ensure_future(self._answer_function_call(call))
+
+    def on_FunctionCallCancelled(self, data):
+        # The caller kept talking, so the request is void: do the work no more, send no response.
+        for call in data.get("functions", []):
+            task = self._calls.pop(call.get("id"), None)
+            if task:
+                task.cancel()
+            self.info(f"function call {call.get('name')} cancelled by the server")
+
+    async def _answer_function_call(self, call: dict) -> None:
+        name, call_id = call.get("name", "?"), call.get("id")
+        raw_arguments = call.get("arguments") or "{}"  # a JSON *string*, not an object
+        print(f"TOOL -> {name} {raw_arguments}", flush=True)
+        started = time.perf_counter()
+        # A thread, because reading the workbook is blocking work.
+        result = await asyncio.to_thread(self.tool_runner, name, raw_arguments)
+        elapsed_ms = round((time.perf_counter() - started) * 1000)
+        print(f"TOOL <- {name} {result.get('status')} ({elapsed_ms} ms) {json.dumps(result)[:160]}", flush=True)
+        self.transcript.log("tool", {"name": name, "id": call_id, "arguments": raw_arguments,
+                                     "result": result, "duration_ms": elapsed_ms})
+        await self.send_json({"type": "FunctionCallResponse", "id": call_id, "name": name,
+                              "content": json.dumps(result)})  # content must be a string
+        self._calls.pop(call_id, None)
+
     def on_Error(self, data):
         self.problem("ERROR", data)
 
@@ -237,6 +272,8 @@ class Session:
             reason = f"error: {type(error).__name__}"
             raise
         finally:
+            for task in self._calls.values():
+                task.cancel()
             if self.mic:
                 self.mic.stop()
             self.speaker.stop()

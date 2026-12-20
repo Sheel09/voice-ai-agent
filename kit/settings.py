@@ -6,7 +6,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PROMPT_FILE = PROJECT_ROOT / "prompts" / "prompt_v1.md"
+PROMPT_DIR = PROJECT_ROOT / "prompts"
+DEFAULT_PROMPT = "v2"
 
 # Global Voice Agent endpoint (developers.deepgram.com/docs/build-a-voice-agent)
 AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"
@@ -53,8 +54,17 @@ def friendly_date(day: date) -> str:
     return f"{day:%A}, {day:%B} {day.day}, {day.year}"
 
 
-def load_prompt(path: Path = PROMPT_FILE, today: date | None = None) -> str:
+def resolve_prompt(choice: str = DEFAULT_PROMPT) -> Path:
+    """'v2' or '2' means prompts/prompt_v2.md; anything else is treated as a file path."""
+    digits = choice.lower().removeprefix("v")
+    return PROMPT_DIR / f"prompt_v{digits}.md" if digits.isdigit() else Path(choice)
+
+
+def load_prompt(path: Path | None = None, today: date | None = None) -> str:
     """Read the prompt file and fill in {{PLACEHOLDERS}}."""
+    path = path or resolve_prompt()
+    if not path.is_file():
+        raise ValueError(f"Prompt file not found: {path}")
     text = path.read_text(encoding="utf-8")
     text = text.replace("{{TODAY}}", friendly_date(today or date.today()))
     if "{{" in text:
@@ -73,10 +83,11 @@ def audio_settings() -> dict:
     }
 
 
-def build_settings(today: date | None = None) -> dict:
+def build_settings(today: date | None = None, prompt_file: Path | None = None, with_tools: bool = True) -> dict:
     """The full Settings message: the first thing we send after the WebSocket opens."""
+    from kit.tools import tool_definitions  # imported here: tools.py itself imports from this package
     models = model_names()
-    return {
+    settings = {
         "type": "Settings",
         "tags": ["clinic-demo"],
         "audio": audio_settings(),
@@ -85,13 +96,16 @@ def build_settings(today: date | None = None) -> dict:
             "listen": {"provider": {"type": "deepgram", "model": models["listen"]}},
             "think": {
                 "provider": {"type": "open_ai", "model": models["think"], "temperature": 0.7},
-                "prompt": load_prompt(today=today),
-                # No "functions" yet: tools arrive in a later phase.
+                "prompt": load_prompt(prompt_file, today),
             },
             "speak": {"provider": {"type": "deepgram", "model": models["speak"]}},
             "greeting": GREETING,
         },
     }
+    if with_tools:
+        # No "endpoint" key on a function means "client-side": we run it, not Deepgram.
+        settings["agent"]["think"]["functions"] = tool_definitions()
+    return settings
 
 
 def minimal_settings() -> dict:

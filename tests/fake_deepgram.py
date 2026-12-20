@@ -96,6 +96,9 @@ class FakeDeepgram:
             return "agent.think.prompt is missing"
         if "language" in agent["speak"]["provider"]:
             return "Deepgram voices reject a language field"
+        for function in agent["think"].get("functions", []):
+            if not {"name", "description", "parameters"} <= function.keys():
+                return f"function {function.get('name')} is incomplete"
         audio = settings.get("audio", {})
         if audio.get("input", {}).get("encoding") != "linear16":
             return "audio.input.encoding must be linear16"

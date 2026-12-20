@@ -70,12 +70,22 @@ Put your key in `.env` first (see Setup), then pick a mode:
 | `python agent.py` | **Voice.** Speak into your microphone, Maya answers through your speaker. Press Ctrl+C to hang up. Wear headphones, otherwise Maya can hear herself. |
 | `python agent.py --text` | **Typing.** You type what the caller says, Maya's replies print as text. Type `/quit` to end. No audio hardware needed. |
 | `python agent.py --script scripts/first_call.txt` | **Replay.** Plays the caller lines from a file, one per line (blank lines and `#` comments are ignored). Works in Google Colab. |
+| `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v2). v1 has no schedule knowledge. Add `--no-tools` to compare Maya with and without tools. |
 | add `--verbose` | Also prints the type of every message from Deepgram, which is handy for learning the protocol. |
 
 On screen you will see `CALLER:` and `MAYA:` lines, plus short `[bracketed]` notes for events such as
 "settings applied" or "caller started speaking". Every call is also saved as one JSON line per
-event in `transcripts/` (this folder is not committed). Maya has no access to schedules in this
-version: she can chat and answer questions about the clinic, but cannot book anything.
+event in `transcripts/` (this folder is not committed).
+
+### What Maya can do now (phase 2)
+Maya has two **read-only** tools backed by `data/clinic.xlsx`:
+- `check_availability`: free times for a doctor on a day (up to five; she offers at most three).
+- `check_appointment`: look up an appointment by confirmation code, such as BK301.
+
+She still cannot book, change or cancel anything. In the terminal you will see `TOOL ->` (what Maya
+asked for) and `TOOL <-` (what the tool answered) lines. Try `python agent.py --script scripts/availability_call.txt`.
+The schedule covers the next 14 days from the day you ran `make_data.py`; if Maya says the data is out
+of date, run `python make_data.py --yes`.
 
 ## Run the tests
 ```bash
@@ -87,7 +97,7 @@ Tests run offline and need no API key.
 ```
 agent.py      entry point: voice, --text and --script modes
 scripts/      sample caller scripts for --script
-kit/          the code you will read: settings, session, audio, sheets, tools ...
+kit/          the code you will read: settings, session, audio, sheets (Excel), tools ...
 prompts/      versioned prompts for Maya
 data/         clinic.xlsx (generated, not committed)
 transcripts/  one .jsonl per call (not committed)

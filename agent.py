@@ -15,7 +15,8 @@ from pathlib import Path
 
 from kit.audio import AudioUnavailable, MicCapture, NullSpeaker, Speaker
 from kit.session import Session, SessionError, Transcript, explain_error
-from kit.settings import build_settings, load_api_key
+from kit.settings import DEFAULT_PROMPT, build_settings, load_api_key, resolve_prompt
+from kit.tools import data_warning
 
 QUIT_WORDS = {"/quit", "quit", "exit"}
 
@@ -24,6 +25,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Riverside Family Clinic voice agent (a fictional demo).")
     parser.add_argument("--text", action="store_true", help="type the caller's lines; no microphone or speaker")
     parser.add_argument("--script", metavar="FILE", help="replay caller lines from a text file")
+    parser.add_argument("--prompt", default=DEFAULT_PROMPT, metavar="V|FILE",
+                        help="prompt to use: a version like v1 or v2, or a file path (default: %(default)s)")
+    parser.add_argument("--no-tools", action="store_true", help="do not give Maya any tools (compare with phase 1)")
     parser.add_argument("--verbose", action="store_true", help="print every server message type")
     return parser.parse_args(argv)
 
@@ -95,12 +99,14 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
 
     transcript = Transcript()
     session = Session(
-        build_settings(), api_key,
+        build_settings(prompt_file=resolve_prompt(args.prompt), with_tools=not args.no_tools), api_key,
         speaker=NullSpeaker() if text_mode else Speaker(),
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,
     )
     session.info(f"transcript: {transcript.path}")
+    if warning := data_warning():
+        session.info(f"data: {warning}")
     await session.run(driver)
 
 
@@ -116,6 +122,12 @@ def main(argv=None) -> int:
         return 2
     if args.script and not Path(args.script).is_file():
         print(f"Script file not found: {args.script}")
+        return 2
+
+    try:
+        resolve_prompt(args.prompt).read_text(encoding="utf-8")  # fail early, before connecting
+    except OSError:
+        print(f"Prompt not found: {args.prompt}. Try --prompt v1 or --prompt v2.")
         return 2
 
     try:

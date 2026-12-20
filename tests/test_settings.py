@@ -15,7 +15,27 @@ def test_settings_shape():
     assert s["audio"]["input"] == {"encoding": "linear16", "sample_rate": 24000}
     assert s["audio"]["output"] == {"encoding": "linear16", "sample_rate": 24000, "container": "none"}
     assert s["agent"]["greeting"].startswith("Hello, thank you for calling Riverside Family Clinic.")
-    assert "functions" not in s["agent"]["think"]  # no tools in this phase
+    names = [f["name"] for f in s["agent"]["think"]["functions"]]
+    assert names == ["check_availability", "check_appointment"]
+    assert all("endpoint" not in f for f in s["agent"]["think"]["functions"])  # no endpoint = client-side
+
+
+def test_tools_can_be_left_out():
+    assert "functions" not in settings.build_settings(today=TODAY, with_tools=False)["agent"]["think"]
+
+
+def test_prompt_choice_by_version_or_path(tmp_path):
+    assert settings.resolve_prompt("v1").name == "prompt_v1.md"
+    assert settings.resolve_prompt("2").name == "prompt_v2.md"
+    assert settings.resolve_prompt(str(tmp_path / "x.md")) == tmp_path / "x.md"
+    assert settings.DEFAULT_PROMPT == "v2"
+
+
+def test_v2_prompt_has_tool_rules_and_no_schedule_denial():
+    prompt = settings.load_prompt(settings.resolve_prompt("v2"), TODAY)
+    assert "TOOL RULES" in prompt.upper() and len(prompt) < 6000
+    assert "NO access to schedules" not in prompt
+    assert "NO access to schedules" in settings.load_prompt(settings.resolve_prompt("v1"), TODAY)
 
 
 def test_default_models(monkeypatch):
