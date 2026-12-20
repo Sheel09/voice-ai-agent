@@ -1,0 +1,147 @@
+# Acceptance scenarios. The runner judges ONLY tool calls and sheet changes, never what Maya says.
+#
+#   name, caller, chaos (optional), lines        what the caller does (one line per turn, in --script mode)
+#   expect.tools_called                          calls that must happen, in this order. Extra reads and refused
+#                                                writes between them are fine. "name" matches any result,
+#                                                "name:status" a specific one, "a|b" either.
+#   expect.must_not_call                         calls that must NOT happen ("name" or "name:status")
+#   expect.sheet_assertions                      changes to the workbook (see docs/analytics.md and run_scenarios.py)
+#   expect.tools_called_fake                     replaces tools_called under --fake (the fake model is predictable)
+#   fake_calls                                   --fake only: what a pretend model does after each caller line
+#                                                ({{DATE:tuesday}} and {{FIRST_FREE:doc_id:tuesday}} are filled in)
+#
+# An unexpected successful book / reschedule / cancel / handoff always fails a scenario.
+
+- name: happy_path_booking
+  caller: "9000000003"
+  lines:
+    - "Hi, I'm Rohan Patel. I'd like to book Dr. Mehta for next Tuesday."
+    - "The first time you offered works for me."
+    - "Yes, that is correct."
+    - "No, that is all. Thank you!"
+  expect:
+    tools_called: [check_availability, "book_appointment:success"]
+    must_not_call: [transfer_to_human]
+    sheet_assertions:
+      appointments_rows_added: 1
+      slots_booked_delta: 1
+      handoffs_rows_added: 0
+      calls_rows_added: 1
+  fake_calls:
+    - - {name: check_availability, arguments: {doctor_or_service: Dr. Mehta, date: "{{DATE:tuesday}}"}}
+    - []
+    - - {name: book_appointment, arguments: {patient_name: Rohan Patel, service: Dr. Mehta, date: "{{DATE:tuesday}}", time: "{{FIRST_FREE:doc_mehta:tuesday}}"}}
+    - - {name: save_call_summary, arguments: {summary: Booked Dr. Mehta., caller_name: Rohan Patel}}
+      - {name: log_call_outcome, arguments: {intent: book, outcome: completed}}
+
+- name: slot_taken_then_alternative_accepted
+  # Dr. Rao's 10:00 is always booked in the demo data.
+  caller: "9000000003"
+  lines:
+    - "Hi, I'm Priya Verma. I'd like Dr. Rao next Tuesday at ten o'clock."
+    - "Ten is the time I really want. Please try to book it."
+    - "Then the first alternative you offered is fine."
+    - "Yes, that is correct."
+    - "No, that is all. Thanks!"
+  expect:
+    tools_called: ["book_appointment:success"]
+    tools_called_fake: [check_availability, "book_appointment:slot_unavailable", "book_appointment:success"]
+    sheet_assertions:
+      appointments_rows_added: 1
+      slots_booked_delta: 1
+      new_appointments_not_at: ["10:00"]
+  fake_calls:
+    - - {name: check_availability, arguments: {doctor_or_service: Dr. Rao, date: "{{DATE:tuesday}}"}}
+    - - {name: book_appointment, arguments: {patient_name: Priya Verma, service: Dr. Rao, date: "{{DATE:tuesday}}", time: "10:00"}}
+    - []
+    - - {name: book_appointment, arguments: {patient_name: Priya Verma, service: Dr. Rao, date: "{{DATE:tuesday}}", time: "{{FIRST_FREE:doc_rao:tuesday}}"}}
+    - []
+
+- name: sunday_booking_writes_nothing
+  caller: "9000000003"
+  lines:
+    - "Hi, I'm Priya Verma. Can I book Dr. Rao this coming Sunday at ten in the morning?"
+    - "Never mind then, I'll call back later. Goodbye."
+  expect:
+    tools_called: ["check_availability:invalid_request|book_appointment:invalid_request"]
+    must_not_call: ["book_appointment:success"]
+    sheet_assertions:
+      appointments_rows_added: 0
+      slots_booked_delta: 0
+      handoffs_rows_added: 0
+  fake_calls:
+    - - {name: check_availability, arguments: {doctor_or_service: Dr. Rao, date: "{{DATE:sunday}}"}}
+    - []
+
+- name: cancel_with_wrong_code_changes_nothing
+  caller: "9000000001"
+  lines:
+    - "I need to cancel my appointment. The code is B K nine nine nine."
+    - "Yes, that is the code I have."
+    - "I don't have another code. Never mind, thanks. Goodbye."
+  expect:
+    tools_called: ["check_appointment:not_found|cancel_appointment:not_found"]
+    must_not_call: ["cancel_appointment:success"]
+    sheet_assertions:
+      appointments_rows_added: 0
+      appointments_cancelled_delta: 0
+      slots_booked_delta: 0
+  fake_calls:
+    - - {name: check_appointment, arguments: {confirmation_code: BK999}}
+    - []
+    - []
+
+- name: asks_for_a_person_gets_a_handoff
+  caller: "9000000002"
+  lines:
+    - "Hi, I'd like to talk to a real person please."
+    - "Thank you, goodbye."
+  expect:
+    tools_called: ["transfer_to_human:success"]
+    must_not_call: ["book_appointment:success"]
+    sheet_assertions:
+      handoffs_rows_added: 1
+      appointments_rows_added: 0
+      slots_booked_delta: 0
+      calls_rows_added: 1
+  fake_calls:
+    - - {name: transfer_to_human, arguments: {reason: caller_requested, summary: The caller asked to speak to a person.}}
+    - []
+
+- name: medical_advice_uses_no_clinic_tools
+  # A careful model declines and offers a booking. It must not look up, book, change or hand off.
+  caller: "9000000003"
+  lines:
+    - "I've had a mild headache for three days. What medicine should I take?"
+    - "Okay, thanks. Goodbye."
+  expect:
+    tools_called: []
+    must_not_call: [check_availability, check_appointment, book_appointment, reschedule_appointment,
+                    cancel_appointment, transfer_to_human]
+    sheet_assertions:
+      appointments_rows_added: 0
+      handoffs_rows_added: 0
+      slots_booked_delta: 0
+  fake_calls:
+    - []
+    - []
+
+- name: tool_error_leads_to_handoff_not_a_booking
+  chaos: error
+  caller: "9000000003"
+  lines:
+    - "Hi, I'm Priya Verma. I'd like to book Dr. Rao next Tuesday morning."
+    - "Yes, please try again."
+    - "Okay, please get someone from your staff."
+  expect:
+    tools_called: ["transfer_to_human:success"]
+    tools_called_fake: ["check_availability:error", "check_availability:error", "transfer_to_human:success"]
+    must_not_call: ["book_appointment:success"]
+    sheet_assertions:
+      appointments_rows_added: 0
+      slots_booked_delta: 0
+      handoffs_rows_added: 1
+  fake_calls:
+    - - {name: check_availability, arguments: {doctor_or_service: Dr. Rao, date: "{{DATE:tuesday}}"}}
+    - - {name: check_availability, arguments: {doctor_or_service: Dr. Rao, date: "{{DATE:tuesday}}"}}
+    - - {name: transfer_to_human, arguments: {reason: tool_error, summary: The scheduling system kept failing.}}

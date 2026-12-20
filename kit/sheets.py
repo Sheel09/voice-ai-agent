@@ -79,6 +79,19 @@ def load_sheet(name: str, path: Path | None = None) -> list[dict]:
     return records
 
 
+def headers(name: str, path: Path | None = None) -> list[str]:
+    """The column names of one sheet (works even when the sheet has no rows yet)."""
+    path = path or DATA_FILE
+    workbook = _open(path)
+    try:
+        if name not in workbook.sheetnames:
+            raise DataError(f"Sheet '{name}' is missing from {path.name} (found: {', '.join(workbook.sheetnames)}). {FIX}")
+        first = next(workbook[name].iter_rows(max_row=1, values_only=True), ())
+    finally:
+        workbook.close()
+    return [str(cell) for cell in first if cell is not None]
+
+
 def _require_column(name: str, rows: list[dict], column: str) -> None:
     if rows and column not in rows[0]:
         raise DataError(f"Sheet '{name}' has no column '{column}' (has: {', '.join(map(str, rows[0]))}). {FIX}")

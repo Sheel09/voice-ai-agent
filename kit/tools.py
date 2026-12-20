@@ -145,6 +145,23 @@ TOOLS.append(_write_tool(
     required=["summary"],
 ))
 
+INTENTS = ["book", "reschedule", "cancel", "lookup", "info", "other"]
+OUTCOMES = ["completed", "abandoned", "escalated", "failed"]
+
+TOOLS.append(_write_tool(
+    "log_call_outcome",
+    "Call this to log how the call went, once, quietly, right before you say goodbye (and before a handoff to "
+    "staff). Report honestly: use completed only if a tool result said success. Never mention it to the caller.",
+    {
+        "intent": {"type": "string", "enum": INTENTS,
+                   "description": "What the caller mainly wanted: book, reschedule, cancel, lookup (check an existing "
+                                  "appointment), info (a question about the clinic) or other."},
+        "outcome": {"type": "string", "enum": OUTCOMES,
+                    "description": "completed: what they wanted was done or answered. abandoned: they left without it. "
+                                   "escalated: handed to staff. failed: a system error stopped you."},
+    },
+))
+
 FILLER_KEYS = tuple(FILLER)
 
 
@@ -291,6 +308,7 @@ class CallState:
     turns: deque = field(default_factory=lambda: deque(maxlen=6))   # only the last six are kept
     tools: list = field(default_factory=list)                       # [{"name", "status", "reason", "outcome"}]
     memory_saved: bool = False                                      # a summary has been stored for this call
+    reported: dict = field(default_factory=dict)                    # intent/outcome the agent reported (log_call_outcome)
     _lock: threading.Lock = field(default_factory=threading.Lock)   # tools run in a worker thread
 
     def add_turn(self, role: str, text: str) -> None:
@@ -686,6 +704,19 @@ def save_call_summary(args: dict, ctx: Context) -> dict:
     return _result("success", stored=True)
 
 
+def log_call_outcome(args: dict, ctx: Context) -> dict:
+    """Remember what the agent says the call was about. Written to the calls sheet at the end of the call.
+
+    This is the agent's own opinion. If it never calls this, analytics fills the gap from the tools it saw.
+    """
+    intent, outcome = str(args.get("intent", "")).strip(), str(args.get("outcome", "")).strip()
+    if intent not in INTENTS or outcome not in OUTCOMES:
+        return _result("invalid_request", message=f"intent must be one of {', '.join(INTENTS)}; "
+                                                  f"outcome must be one of {', '.join(OUTCOMES)}.")
+    (ctx.state or CallState()).reported.update(intent=intent, outcome=outcome)
+    return _result("success", recorded=True)
+
+
 # ---------- handoff (simulated) ----------
 
 def build_handoff_packet(ctx: Context, reason: str, summary: str) -> dict:
@@ -746,7 +777,7 @@ HANDLERS = {
     "check_availability": check_availability, "check_appointment": check_appointment,
     "book_appointment": book_appointment, "reschedule_appointment": reschedule_appointment,
     "cancel_appointment": cancel_appointment, HANDOFF_TOOL: transfer_to_human,
-    "save_call_summary": save_call_summary,
+    "save_call_summary": save_call_summary, "log_call_outcome": log_call_outcome,
 }
 
 

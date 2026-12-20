@@ -17,6 +17,7 @@ from pathlib import Path
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
+from kit.analytics import CallAnalytics, disagreement
 from kit.settings import AGENT_URL, PROJECT_ROOT, auth_headers
 from kit.tools import (HANDOFF_TOOL, TOOL_TIMEOUT_S, CallState, describe_outcome, failure_reason, run_tool,
                        timeout_result)
@@ -125,7 +126,8 @@ class Session:
                  mic=None, verbose: bool = False, url: str = AGENT_URL,
                  keepalive_s: float = KEEPALIVE_INTERVAL_S, tool_runner=run_tool,
                  tool_timeout_s: float = TOOL_TIMEOUT_S, echo_guard: bool = False,
-                 call_state: CallState | None = None, handoff_timeout_s: float = HANDOFF_CLOSING_TIMEOUT_S):
+                 call_state: CallState | None = None, handoff_timeout_s: float = HANDOFF_CLOSING_TIMEOUT_S,
+                 caller: str = ""):
         self.settings = settings
         self.api_key = api_key
         self.speaker = speaker
@@ -137,6 +139,8 @@ class Session:
         self.tool_runner = tool_runner      # swappable in tests
         self.tool_timeout_s = tool_timeout_s
         self.state = call_state or CallState()   # shared with the tools (see agent.py)
+        self.analytics = CallAnalytics(caller)
+        self.call_row: dict | None = None        # the calls-sheet row, filled in when the call ends
         self.handoff_timeout_s = handoff_timeout_s
         self._handoff_pending = False            # a handoff was requested; its goodbye has not been heard yet
         self._handoff_sent = asyncio.Event()     # we sent the handoff result to Deepgram
@@ -180,7 +184,7 @@ class Session:
         """Text mode: pretend the caller said `text`, then wait for the agent to finish talking."""
         self._agent_done.clear()
         self._injected.append(text.strip())
-        self.state.add_turn("caller", text)
+        self._note_turn("caller", text)
         if echo:
             self.show("CALLER", text)
         await self.send_json({"type": "InjectUserMessage", "content": text})
@@ -221,6 +225,9 @@ class Session:
 
     def on_Welcome(self, data):
         self.request_id = data.get("request_id")
+        if self.state.call_id == "unknown" and self.request_id:
+            self.state.call_id = self.request_id  # one id for the calls row, the handoff and the transcript
+        self.analytics.start()
         self.info(f"connected, request_id={self.request_id}")
 
     def on_SettingsApplied(self, data):
@@ -232,10 +239,18 @@ class Session:
         if data.get("role") == "user" and text.strip() in self._injected:
             self._injected.remove(text.strip())  # we already printed this line when we sent it
             return
-        self.state.add_turn("caller" if data.get("role") == "user" else "maya", text)
+        self._note_turn("caller" if data.get("role") == "user" else "maya", text)
         if self._handoff_pending and data.get("role") == "assistant":
             self._closing_text_seen = True  # this is her goodbye, not the sentence before the tool call
         self.show(label, text)
+
+    def _note_turn(self, role: str, text: str) -> None:
+        self.state.add_turn(role, text)
+        if role == "caller":
+            self.analytics.add_caller_turn()
+
+    def on_LatencyReport(self, data):
+        self.analytics.add_latency(data)  # the full report is already in the transcript
 
     def on_UserStartedSpeaking(self, data):
         # Barge-in: stop talking over the caller by dropping audio we have not played yet.
@@ -415,6 +430,7 @@ class Session:
         finally:
             if self.handed_off and reason == "finished":
                 reason = "handoff"
+            self._finish_analytics()
             for task in self._calls.values():
                 task.cancel()
             if self.mic:
@@ -422,6 +438,15 @@ class Session:
             self.speaker.stop()
             self.transcript.log("client", {"type": "SessionEnd", "reason": reason})
             self.transcript.close()
+
+    def _finish_analytics(self) -> None:
+        """Build the calls-sheet row and keep a copy in the transcript (agent.py writes it to the sheet)."""
+        self.call_row = self.analytics.finish(self.state)
+        if self.call_row:
+            self.transcript.log("analytics", self.call_row)
+            if note := disagreement(self.call_row, self.state):
+                self.transcript.log("analytics_note", {"disagreement": note})
+                self.info(f"analytics: {note}")
 
     @staticmethod
     async def _run_until_one_finishes(coroutines) -> None:

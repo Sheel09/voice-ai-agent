@@ -195,14 +195,14 @@ def test_keepalive_is_sent_in_text_mode(tmp_path):
 def test_transcript_file_is_written(tmp_path):
     run_text_session(tmp_path, ["I need a check-up"])
     events = transcript_events(tmp_path)
-    kinds = [(e["source"], e["message"]["type"]) for e in events]
+    kinds = [(e["source"], e["message"].get("type")) for e in events]
     assert kinds[0] == ("server", "Welcome")
     assert ("client", "Settings") in kinds
     assert ("client", "InjectUserMessage") in kinds
     assert ("server", "ConversationText") in kinds
     assert kinds[-1] == ("client", "SessionEnd")
     assert all("ts" in e for e in events)
-    assert not any(e["message"]["type"] == "KeepAlive" for e in events)
+    assert not any(e["message"].get("type") == "KeepAlive" for e in events)
 
 
 def test_ctrl_c_style_shutdown_is_clean(tmp_path):
@@ -329,8 +329,8 @@ def test_cancelled_function_call_gets_no_response(tmp_path, monkeypatch):
 def test_settings_on_the_wire_defer_the_write_tools(tmp_path):
     server, _ = run_text_session(tmp_path, [])
     functions = {f["name"]: f for f in server.received[0]["agent"]["think"]["functions"]}
-    assert len(functions) == 7
-    assert all(functions[n].get("defer_until_eot") for n in ("book_appointment", "reschedule_appointment", "cancel_appointment", "save_call_summary", "transfer_to_human"))
+    assert len(functions) == 8
+    assert all(functions[n].get("defer_until_eot") for n in ("book_appointment", "reschedule_appointment", "cancel_appointment", "save_call_summary", "log_call_outcome", "transfer_to_human"))
     assert not any(functions[n].get("defer_until_eot") for n in ("check_availability", "check_appointment"))
 
 

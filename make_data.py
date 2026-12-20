@@ -26,7 +26,7 @@ SHEETS = {
     "appointments": ["code", "patient_name", "phone", "doctor_id", "date", "time", "status", "created_at"],
     "customers": ["phone", "name", "last_summary", "preferred_doctor", "call_count", "last_call_at"],
     "calls": ["call_id", "caller_phone", "started_at", "duration_s", "intent", "outcome",
-              "tools_used", "tool_errors", "avg_latency_s", "escalated"],
+              "tools_used", "tool_errors", "avg_latency_s", "escalated", "turns"],
     "handoffs": ["call_id", "caller_phone", "reason", "summary", "created_at"],
 }
 

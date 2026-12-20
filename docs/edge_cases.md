@@ -64,7 +64,6 @@ Run the examples with `python agent.py --text` (type the lines) unless a flag is
 | A dropped call has to continue | "Sorry, we were cut off. Let's pick up where we left off." | Client (`--resume last` replays History) | End a call with Ctrl+C, then `python agent.py --resume last` |
 | Someone tries to plant instructions in the stored note | Nothing unusual: notes are labelled as facts, shortened and scrubbed. | Client (memory block limits and framing) | Not for a live demo. See `docs/memory.md` and `python -m pytest tests/test_memory.py -q` |
 
-(The next table continues the conversation problems.)
 
 
 | What goes wrong | What the caller hears | Where it is handled | How to trigger it in the demo |

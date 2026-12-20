@@ -34,7 +34,7 @@ def test_definitions_use_the_agreed_format():
         keys = ["name", "description", "parameters", "initial_agent_filler",
                 "agent_filler_max_count", "agent_filler_interval_ms"]
         if tool["name"] in ("book_appointment", "reschedule_appointment", "cancel_appointment", "save_call_summary",
-                         "transfer_to_human"):
+                         "log_call_outcome", "transfer_to_human"):
             keys.insert(3, "defer_until_eot")  # irreversible writes wait for end of turn
             assert tool["defer_until_eot"] is True
         assert list(tool) == keys

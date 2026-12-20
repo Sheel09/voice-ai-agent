@@ -15,12 +15,13 @@ import threading
 from functools import partial
 from pathlib import Path
 
-from kit import memory
+from kit import analytics, memory, sheets
 from kit.audio import AudioUnavailable, MicCapture, NullSpeaker, Speaker
 from kit.session import (Session, SessionError, Transcript, explain_error, history_from_transcript,
                          latest_transcript)
 from kit.settings import DEFAULT_PROMPT, build_settings, load_api_key, resolve_prompt
 from kit.sheets import DataError
+from kit.settings import AGENT_URL
 from kit.tools import CHAOS_MODES, TOOL_TIMEOUT_S, CallState, data_warning, make_chaos, run_tool
 
 QUIT_WORDS = {"/quit", "quit", "exit"}
@@ -56,6 +57,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--think-live", action="store_true",
                         help="turn on Deepgram Think Live (spoken filler during slow tools; untested here)")
     parser.add_argument("--no-tools", action="store_true", help="do not give Maya any tools (compare with phase 1)")
+    # Hidden options for tests/run_scenarios.py: point the agent at a copy of the workbook, a fake server, a folder.
+    parser.add_argument("--data-file", metavar="FILE", help=argparse.SUPPRESS)
+    parser.add_argument("--url", default=os.getenv("DEEPGRAM_AGENT_URL") or AGENT_URL, help=argparse.SUPPRESS)
+    parser.add_argument("--transcript-dir", metavar="DIR", help=argparse.SUPPRESS)
     parser.add_argument("--verbose", action="store_true", help="print every server message type")
     return parser.parse_args(argv)
 
@@ -118,6 +123,16 @@ def make_script_driver(lines: list[str]):
 
 # ---------- wiring ----------
 
+def save_call_analytics(session: Session) -> None:
+    """Write this call's row to the calls sheet (it is also in the transcript, in case the sheet is locked)."""
+    if not session.call_row:
+        return  # the call never started
+    try:
+        analytics.save_call_row(session.call_row)
+    except DataError as error:
+        print(f"  [call analytics not saved to the sheet: {error}]")
+
+
 def save_fallback_summary(state: CallState, caller: str) -> None:
     """If Maya never saved a summary (call dropped, Ctrl+C, a tool failed), save one built from the tools used."""
     try:
@@ -148,8 +163,8 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
     chaos = make_chaos(args.chaos)
     if chaos:
         print(chaos.banner(), flush=True)  # nobody should mistake a broken demo for a real bug
-    transcript = Transcript()
-    state = CallState(call_id=transcript.path.stem)  # shared: the session fills it, transfer_to_human reads it
+    transcript = Transcript(Path(args.transcript_dir)) if args.transcript_dir else Transcript()
+    state = CallState()  # shared: the session fills it (and sets call_id from Deepgram's request_id)
     session = Session(
         build_settings(prompt_file=resolve_prompt(args.prompt), with_tools=not args.no_tools,
                        think_live=args.think_live, memory_row=memory_row, history=history), api_key,
@@ -157,7 +172,7 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,
         tool_runner=partial(run_tool, caller=args.caller, chaos=chaos, state=state), tool_timeout_s=args.tool_timeout,
-        call_state=state,
+        call_state=state, caller=args.caller, url=args.url,
         echo_guard=not text_mode and not args.headphones,
     )
     session.info(f"transcript: {transcript.path}")
@@ -168,6 +183,8 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
         session.info("memory: new caller, a summary will be saved at the end of the call")
     else:
         session.info("memory: no --caller given, so nothing will be remembered")
+    if args.url != AGENT_URL:
+        session.info(f"using a custom server URL: {args.url} (tests only; your API key is sent there)")
     if session.echo_guard:
         session.info("echo guard on: the mic is muted while Maya speaks, so wait for her to finish. "
                      "Wearing headphones? Add --headphones to be able to interrupt her")
@@ -179,6 +196,7 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
         if chaos:
             chaos.stop()  # wake any slow tool so Ctrl+C is not held up
         save_fallback_summary(state, args.caller)
+        save_call_analytics(session)
 
 
 def main(argv=None) -> int:
@@ -201,6 +219,8 @@ def main(argv=None) -> int:
         print("No API key found. Copy .env.example to .env and add your DEEPGRAM_API_KEY, "
               "then run: python -m kit.selftest")
         return 2
+    if args.data_file:
+        sheets.DATA_FILE = Path(args.data_file)  # (tests) work on a copy of the workbook
     if args.script and not Path(args.script).is_file():
         print(f"Script file not found: {args.script}")
         return 2
