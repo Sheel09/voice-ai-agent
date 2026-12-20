@@ -352,3 +352,63 @@ def test_the_same_request_arriving_twice_books_once(tmp_path, monkeypatch):
     codes = {json.loads(r["content"])["confirmation_code"] for r in responses}
     assert len(responses) == 2 and codes == {"BK303"}
     assert len(sheets.load_sheet("appointments")) == 3
+
+
+# ---------- echo guard ----------
+
+class EchoSpeaker(RecordingSpeaker):
+    def __init__(self, active):
+        super().__init__()
+        self.active = active
+
+    def is_active(self):
+        return self.active()
+
+
+class LoudMic(FakeMic):
+    async def chunks(self):
+        for _ in range(4):
+            yield b"\x07\x00" * 480
+            await asyncio.sleep(0.02)
+        await asyncio.Event().wait()
+
+
+def blocks_sent_to_server(tmp_path, echo_guard, speaking):
+    async def scenario():
+        async with FakeDeepgram() as server:
+            session = make_session(server, tmp_path, speaker=EchoSpeaker(lambda: speaking), mic=LoudMic(), echo_guard=echo_guard)
+
+            async def driver(s):
+                await asyncio.sleep(0.3)
+            await session.run(driver)
+            return server
+    return asyncio.run(scenario())
+
+
+def test_echo_guard_sends_silence_while_maya_is_speaking(tmp_path):
+    server = blocks_sent_to_server(tmp_path, echo_guard=True, speaking=True)
+    assert server.audio_blocks == 4  # the stream stays continuous...
+    assert server.audio_bytes == 4 * 960 and server.loud_bytes == 0  # ...but it is all silence
+
+
+def test_echo_guard_lets_the_caller_through_when_maya_is_quiet(tmp_path):
+    server = blocks_sent_to_server(tmp_path, echo_guard=True, speaking=False)
+    assert server.loud_bytes == 4 * 960
+
+
+def test_headphone_mode_never_mutes_the_mic(tmp_path):
+    server = blocks_sent_to_server(tmp_path, echo_guard=False, speaking=True)
+    assert server.loud_bytes == 4 * 960
+
+
+def test_speaker_reports_activity_until_the_echo_tail_ends(monkeypatch):
+    from kit import audio
+    speaker = Speaker()
+    assert not speaker.is_active()
+    speaker.play(b"\x01\x00" * 100)
+    assert speaker.is_active()  # audio waiting to be played
+    out = bytearray(200)
+    speaker._fill(out, 100, None, None)  # played it all
+    assert speaker.is_active()  # still inside the echo tail
+    monkeypatch.setattr(audio.time, "monotonic", lambda: speaker._quiet_after + 0.01)
+    assert not speaker.is_active()

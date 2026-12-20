@@ -38,6 +38,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="the caller's (fictional) phone number; saved on bookings, e.g. 9000000003")
     parser.add_argument("--prompt", default=DEFAULT_PROMPT, metavar="V|FILE",
                         help="prompt to use: a version like v1 or v2, or a file path (default: %(default)s)")
+    parser.add_argument("--headphones", action="store_true",
+                        help="voice mode: you wear headphones, so you may interrupt Maya (barge-in). "
+                             "Without it the mic is muted while she speaks, to stop her hearing herself")
     parser.add_argument("--chaos", metavar="MODE", default=os.getenv("CHAOS_MODE"),
                         help="break the tools on purpose: " + ", ".join(CHAOS_MODES) + " (or set CHAOS_MODE)")
     parser.add_argument("--tool-timeout", type=float, metavar="SECONDS",
@@ -126,8 +129,12 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,
         tool_runner=partial(run_tool, caller=args.caller, chaos=chaos), tool_timeout_s=args.tool_timeout,
+        echo_guard=not text_mode and not args.headphones,
     )
     session.info(f"transcript: {transcript.path}")
+    if session.echo_guard:
+        session.info("echo guard on: the mic is muted while Maya speaks, so wait for her to finish. "
+                     "Wearing headphones? Add --headphones to be able to interrupt her")
     if warning := data_warning():
         session.info(f"data: {warning}")
     try:

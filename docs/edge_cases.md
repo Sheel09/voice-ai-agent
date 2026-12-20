@@ -62,5 +62,6 @@ Run the examples with `python agent.py --text` (type the lines) unless a flag is
 | Several requests at once | "I'll take them one at a time. First, the booking." | Prompt (section 13) | `Book Dr. Rao tomorrow and cancel BK302 and what are your hours?` |
 | An unrelated question | "I can only help with the clinic. Can I help with an appointment?" | Prompt (sections 7 and 13) | `Who won the cricket match?` |
 | The caller asks for a human | "A staff member would be the right person. I can't transfer you in this demo, but I can take a message." | Prompt (section 8) | `Let me talk to a real person` |
-| The caller interrupts Maya (barge-in) | Maya stops speaking at once. | Client (`UserStartedSpeaking` flushes the speaker) | Voice mode: talk over Maya |
+| The caller interrupts Maya (barge-in) | Maya stops speaking at once. | Client (`UserStartedSpeaking` flushes the speaker) | Voice mode with headphones: `python agent.py --headphones`, then talk over Maya |
+| Maya hears herself through the laptop speakers and answers her own words | Choppy, cut-off speech and replies that make no sense. | Client (echo guard: the mic sends silence while Maya speaks, so no interrupting; `--headphones` turns it off) | Voice mode with `--headphones` but speakers instead of headphones. The transcript shows `user` lines that are Maya's own words |
 | "Are you real?" | "I'm an AI assistant, and this is a demo, so nothing is real." | Prompt (sections 1 and 9) | `Are you a real person?` |

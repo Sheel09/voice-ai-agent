@@ -8,6 +8,7 @@ That matches the audio section of our Settings message.
 """
 import asyncio
 import threading
+import time
 
 from kit.settings import SAMPLE_RATE
 
@@ -15,6 +16,7 @@ CHANNELS = 1
 BYTES_PER_SAMPLE = 2
 BLOCK_MS = 20                                  # small blocks keep the delay low
 BLOCK_FRAMES = SAMPLE_RATE * BLOCK_MS // 1000  # 480 samples = 960 bytes per block
+ECHO_TAIL_S = 0.5  # keep the mic muted this long after Maya's last sound (speaker delay + room echo)
 
 
 class AudioUnavailable(RuntimeError):
@@ -85,6 +87,7 @@ class Speaker:
         self._carry = b""        # a stray odd byte, so 16-bit samples never get split
         self._lock = threading.Lock()  # the sound card thread and asyncio both touch the buffer
         self._stream = None
+        self._quiet_after = 0.0  # time.monotonic() value until which we count as "still speaking"
 
     def start(self) -> None:
         sd = _sounddevice()
@@ -102,6 +105,8 @@ class Speaker:
         with self._lock:
             chunk = bytes(self._buffer[:wanted])
             del self._buffer[:wanted]
+            if chunk:
+                self._quiet_after = time.monotonic() + ECHO_TAIL_S
         outdata[:len(chunk)] = chunk
         outdata[len(chunk):] = bytes(wanted - len(chunk))
 
@@ -117,6 +122,11 @@ class Speaker:
         with self._lock:
             self._buffer.clear()
             self._carry = b""
+
+    def is_active(self) -> bool:
+        """True while Maya is making sound, or just stopped. The mic uses this to avoid hearing her."""
+        with self._lock:
+            return bool(self._buffer) or time.monotonic() < self._quiet_after
 
     def buffered_seconds(self) -> float:
         with self._lock:
@@ -135,4 +145,7 @@ class NullSpeaker:
     def start(self) -> None: ...
     def play(self, pcm: bytes) -> None: ...
     def flush(self) -> None: ...
+    def is_active(self) -> bool:
+        return False
+
     def stop(self) -> None: ...

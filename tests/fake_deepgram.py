@@ -20,6 +20,8 @@ class FakeDeepgram:
         self.echo_user_text = echo_user_text
         self.received: list[dict] = []      # every JSON message from the client, in order
         self.audio_blocks = 0               # binary frames from the client (microphone)
+        self.audio_bytes = 0
+        self.loud_bytes = 0                 # bytes that were not silence
         self.headers: dict = {}
         self.connection_closed = asyncio.Event()
         self._ws = None
@@ -60,6 +62,8 @@ class FakeDeepgram:
             async for frame in ws:
                 if isinstance(frame, bytes):
                     self.audio_blocks += 1
+                    self.audio_bytes += len(frame)
+                    self.loud_bytes += len(frame) if any(frame) else 0
                     continue
                 message = json.loads(frame)
                 self.received.append(message)

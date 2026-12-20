@@ -67,7 +67,8 @@ Put your key in `.env` first (see Setup), then pick a mode:
 
 | Command | What it does |
 |---------|--------------|
-| `python agent.py` | **Voice.** Speak into your microphone, Maya answers through your speaker. Press Ctrl+C to hang up. Wear headphones, otherwise Maya can hear herself. |
+| `python agent.py` | **Voice.** Speak into your microphone, Maya answers through your speaker. Press Ctrl+C to hang up. The mic is muted while Maya talks (so she cannot hear herself through laptop speakers): wait for her to finish before you speak. |
+| `python agent.py --headphones` | Voice with headphones on: the mic stays open, so you can interrupt Maya mid-sentence. |
 | `python agent.py --text` | **Typing.** You type what the caller says, Maya's replies print as text. Type `/quit` to end. No audio hardware needed. |
 | `python agent.py --script scripts/first_call.txt` | **Replay.** Plays the caller lines from a file, one per line (blank lines and `#` comments are ignored). Works in Google Colab. |
 | `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v4). v1 knows no schedule, v2 can only read it, v3 can also book, v4 adds edge-case and failure handling. Add `--no-tools` to compare Maya with and without tools. |

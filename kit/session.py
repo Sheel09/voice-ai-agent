@@ -80,7 +80,7 @@ class Session:
     def __init__(self, settings: dict, api_key: str, speaker, transcript: Transcript, *,
                  mic=None, verbose: bool = False, url: str = AGENT_URL,
                  keepalive_s: float = KEEPALIVE_INTERVAL_S, tool_runner=run_tool,
-                 tool_timeout_s: float = TOOL_TIMEOUT_S):
+                 tool_timeout_s: float = TOOL_TIMEOUT_S, echo_guard: bool = False):
         self.settings = settings
         self.api_key = api_key
         self.speaker = speaker
@@ -91,6 +91,7 @@ class Session:
         self.keepalive_s = keepalive_s
         self.tool_runner = tool_runner      # swappable in tests
         self.tool_timeout_s = tool_timeout_s
+        self.echo_guard = echo_guard        # mute the mic while Maya speaks (for laptop speakers)
         self.server_error: dict | None = None  # set when Deepgram sends an Error
         self._calls: dict[str, asyncio.Task] = {}  # function calls we are working on, by id
         self.ws = None
@@ -276,6 +277,10 @@ class Session:
     async def mic_loop(self) -> None:
         try:
             async for block in self.mic.chunks():
+                if self.echo_guard and self.speaker.is_active():
+                    # Laptop speakers feed Maya's voice back into the mic, and she would answer herself.
+                    # Send silence of the same length, so the audio stream stays continuous.
+                    block = bytes(len(block))
                 await self.ws.send(block)
         except ConnectionClosed:
             await asyncio.Event().wait()  # let receive_loop explain what happened
