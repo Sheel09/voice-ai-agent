@@ -1,0 +1,5 @@
+# Use with:  python agent.py --script scripts/returning_caller.txt --caller 9000000001
+# Maya should greet Aarav by name. Afterwards look at the customers sheet.
+Hi, I'd like to see Dr. Rao again.
+Tuesday works.
+Thanks, that is all.

@@ -58,6 +58,17 @@ Run the examples with `python agent.py --text` (type the lines) unless a flag is
 
 | What goes wrong | What the caller hears | Where it is handled | How to trigger it in the demo |
 |---|---|---|---|
+| A returning caller's remembered details are wrong (a shared phone, a wrong name) | "I have you as Aarav. Is that right?" Maya confirms before any booking, change or cancellation. | Prompt (memory section) | `--caller 9000000001`, then say `Actually I'm calling for my sister Meera` |
+| The caller is unknown (no caller ID) | The standard greeting, and Maya asks for a name when needed. Nothing is stored. | Client (`--caller` omitted) and tool (`save_call_summary` stores nothing) | Run without `--caller`, then check that `customers` has no new row |
+| The call drops before Maya saves a summary | Nothing: the next call still knows what happened. | Client (fallback summary built from the tools used) | `--caller 9000000077`, book something, press Ctrl+C, then look at `customers` |
+| A dropped call has to continue | "Sorry, we were cut off. Let's pick up where we left off." | Client (`--resume last` replays History) | End a call with Ctrl+C, then `python agent.py --resume last` |
+| Someone tries to plant instructions in the stored note | Nothing unusual: notes are labelled as facts, shortened and scrubbed. | Client (memory block limits and framing) | Not for a live demo. See `docs/memory.md` and `python -m pytest tests/test_memory.py -q` |
+
+(The next table continues the conversation problems.)
+
+
+| What goes wrong | What the caller hears | Where it is handled | How to trigger it in the demo |
+|---|---|---|---|
 | The caller changes their mind | "No problem. Let's start again with the new day." Nothing is booked until the new read-back is confirmed. | Prompt (section 13) | After the read-back say `Actually, make it Thursday` |
 | Several requests at once | "I'll take them one at a time. First, the booking." | Prompt (section 13) | `Book Dr. Rao tomorrow and cancel BK302 and what are your hours?` |
 | An unrelated question | "I can only help with the clinic. Can I help with an appointment?" | Prompt (sections 7 and 13) | `Who won the cricket match?` |

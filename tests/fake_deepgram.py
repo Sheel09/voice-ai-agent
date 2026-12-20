@@ -117,6 +117,10 @@ class FakeDeepgram:
             # A real server said exactly this when we sent the filler fields without Think Live.
             if "think_live" not in agent and any(k.startswith(("initial_agent_filler", "agent_filler")) for k in function):
                 return f"Function '{function['name']}': agent filler needs agent.think_live"
+        for item in agent.get("context", {}).get("messages", []):  # History items, as in Deepgram's docs
+            conversational = item.get("role") in ("user", "assistant") and "content" in item
+            if item.get("type") != "History" or not (conversational or "function_calls" in item):
+                return f"bad History item: {item}"
         audio = settings.get("audio", {})
         if audio.get("input", {}).get("encoding") != "linear16":
             return "audio.input.encoding must be linear16"

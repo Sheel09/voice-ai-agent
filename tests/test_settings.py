@@ -17,7 +17,7 @@ def test_settings_shape():
     assert s["agent"]["greeting"].startswith("Hello, thank you for calling Riverside Family Clinic.")
     names = [f["name"] for f in s["agent"]["think"]["functions"]]
     assert names == ["check_availability", "check_appointment", "book_appointment",
-                     "reschedule_appointment", "cancel_appointment", "transfer_to_human"]
+                     "reschedule_appointment", "cancel_appointment", "save_call_summary", "transfer_to_human"]
     assert all("endpoint" not in f for f in s["agent"]["think"]["functions"])  # no endpoint = client-side
 
 
@@ -29,7 +29,7 @@ def test_prompt_choice_by_version_or_path(tmp_path):
     assert settings.resolve_prompt("v1").name == "prompt_v1.md"
     assert settings.resolve_prompt("2").name == "prompt_v2.md"
     assert settings.resolve_prompt(str(tmp_path / "x.md")) == tmp_path / "x.md"
-    assert settings.DEFAULT_PROMPT == "v5"
+    assert settings.DEFAULT_PROMPT == "v6"
 
 
 def test_v2_prompt_has_tool_rules_and_no_schedule_denial():
@@ -59,10 +59,11 @@ def test_models_can_be_overridden_by_env(monkeypatch):
 
 
 def test_prompt_is_filled_and_short():
-    prompt = settings.load_prompt(today=TODAY)
+    prompt = settings.load_prompt(settings.resolve_prompt("v1"), TODAY)  # phase 1's limit: 6,000 characters
     assert "Saturday, December 5, 2026" in prompt  # no leading zero on the day
     assert "{{" not in prompt
     assert len(prompt) < 6000
+    assert len(settings.load_prompt(today=TODAY)) < 8000  # the current default stays well under Deepgram's 25,000
 
 
 def test_prompt_contains_the_required_facts():
@@ -92,7 +93,8 @@ def test_auth_header_uses_token_scheme():
 
 def test_write_tools_are_deferred_and_read_tools_are_not():
     functions = {f["name"]: f for f in settings.build_settings(today=TODAY)["agent"]["think"]["functions"]}
-    for name in ("book_appointment", "reschedule_appointment", "cancel_appointment", "transfer_to_human"):
+    for name in ("book_appointment", "reschedule_appointment", "cancel_appointment", "save_call_summary",
+                 "transfer_to_human"):
         assert functions[name]["defer_until_eot"] is True
     for name in ("check_availability", "check_appointment"):
         assert "defer_until_eot" not in functions[name]

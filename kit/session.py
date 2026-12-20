@@ -18,7 +18,8 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from kit.settings import AGENT_URL, PROJECT_ROOT, auth_headers
-from kit.tools import HANDOFF_TOOL, TOOL_TIMEOUT_S, CallState, failure_reason, run_tool, timeout_result
+from kit.tools import (HANDOFF_TOOL, TOOL_TIMEOUT_S, CallState, describe_outcome, failure_reason, run_tool,
+                       timeout_result)
 
 KEEPALIVE_INTERVAL_S = 8       # Deepgram: one KeepAlive every 8 s while no audio is sent
 AUDIO_DONE_TIMEOUT_S = 30      # don't wait forever for a reply in text mode
@@ -76,6 +77,47 @@ class Transcript:
 
     def close(self) -> None:
         self._file.close()
+
+
+MAX_RESUME_MESSAGES = 30  # keep a resumed call's history short: it all goes into the model's context
+
+
+def latest_transcript(folder: Path = TRANSCRIPT_DIR) -> Path | None:
+    files = sorted(folder.glob("*.jsonl"))
+    return files[-1] if files else None
+
+
+def history_from_transcript(path: Path) -> list[dict]:
+    """Turn an earlier call's transcript into History items for Settings (agent.context.messages).
+
+    Shapes, from Deepgram's History docs:
+      {"type": "History", "role": "user" | "assistant", "content": "..."}
+      {"type": "History", "function_calls": [{"id", "name", "client_side", "arguments", "response"}]}
+    """
+    messages, last_injected = [], None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # a half-written last line after a crash
+        message = event.get("message", {})
+        kind = message.get("type")
+        if event.get("source") == "client" and kind == "InjectUserMessage":
+            last_injected = message["content"]  # text mode: the caller's line, maybe never echoed back
+            messages.append({"type": "History", "role": "user", "content": last_injected})
+        elif event.get("source") == "server" and kind == "ConversationText" \
+                and message.get("role") in ("user", "assistant") and message.get("content"):
+            if message["role"] == "user" and message["content"].strip() == (last_injected or "").strip():
+                last_injected = None  # the echo of a line we already added
+                continue
+            messages.append({"type": "History", "role": message["role"], "content": message["content"]})
+        elif event.get("source") == "tool":
+            result = message["result"]
+            messages.append({"type": "History", "function_calls": [{
+                "id": str(message.get("id")), "name": message["name"], "client_side": True,
+                "arguments": message["arguments"],
+                "response": result if isinstance(result, str) else json.dumps(result)}]})
+    return messages[-MAX_RESUME_MESSAGES:]
 
 
 class Session:
@@ -253,7 +295,7 @@ class Session:
                                      "result": result, "duration_ms": elapsed_ms})
         if reason:
             self.failure("tool_failed", reason, tool=name)
-        self.state.record_tool(name, status, reason)
+        self.state.record_tool(name, status, reason, describe_outcome(name, result))
         handoff_ok = name == HANDOFF_TOOL and status == "success"
         if handoff_ok:
             self._handoff_pending = True  # from now on, listen for Maya's goodbye

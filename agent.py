@@ -15,9 +15,12 @@ import threading
 from functools import partial
 from pathlib import Path
 
+from kit import memory
 from kit.audio import AudioUnavailable, MicCapture, NullSpeaker, Speaker
-from kit.session import Session, SessionError, Transcript, explain_error
+from kit.session import (Session, SessionError, Transcript, explain_error, history_from_transcript,
+                         latest_transcript)
 from kit.settings import DEFAULT_PROMPT, build_settings, load_api_key, resolve_prompt
+from kit.sheets import DataError
 from kit.tools import CHAOS_MODES, TOOL_TIMEOUT_S, CallState, data_warning, make_chaos, run_tool
 
 QUIT_WORDS = {"/quit", "quit", "exit"}
@@ -35,7 +38,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--text", action="store_true", help="type the caller's lines; no microphone or speaker")
     parser.add_argument("--script", metavar="FILE", help="replay caller lines from a text file")
     parser.add_argument("--caller", metavar="NUMBER", default="",
-                        help="the caller's (fictional) phone number; saved on bookings, e.g. 9000000003")
+                        help="MOCK caller ID: stands in for the number a real phone line would give us. "
+                             "Digits only, last ten kept. Maya remembers this caller between calls "
+                             "(try 9000000001). Leave it out and the caller is unknown: nothing is remembered")
+    parser.add_argument("--resume", metavar="FILE",
+                        help="continue a dropped call: replay a transcript (a file, or 'last') into Maya's context")
     parser.add_argument("--prompt", default=DEFAULT_PROMPT, metavar="V|FILE",
                         help="prompt to use: a version like v1 or v2, or a file path (default: %(default)s)")
     parser.add_argument("--headphones", action="store_true",
@@ -111,12 +118,32 @@ def make_script_driver(lines: list[str]):
 
 # ---------- wiring ----------
 
+def save_fallback_summary(state: CallState, caller: str) -> None:
+    """If Maya never saved a summary (call dropped, Ctrl+C, a tool failed), save one built from the tools used."""
+    try:
+        if memory.save_fallback(state, caller):
+            print("  [memory: saved a fallback summary from the tools used]")
+    except DataError as error:
+        print(f"  [memory not saved: {error}]")
+
+
+
 async def run(args: argparse.Namespace, api_key: str) -> None:
     text_mode = args.text or args.script
     if args.script:
         driver = make_script_driver(read_script_lines(Path(args.script)))
     else:
         driver = text_driver if args.text else voice_driver
+
+    memory_row, history = None, None
+    try:
+        memory_row = memory.load_memory(args.caller)
+    except DataError as error:
+        print(f"[memory unavailable: {error}]")
+    if args.resume:
+        source = latest_transcript() if args.resume == "last" else Path(args.resume)
+        history = history_from_transcript(source) if source else None
+        print(f"[resuming from {source}: {len(history or [])} earlier messages]")
 
     chaos = make_chaos(args.chaos)
     if chaos:
@@ -125,7 +152,7 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
     state = CallState(call_id=transcript.path.stem)  # shared: the session fills it, transfer_to_human reads it
     session = Session(
         build_settings(prompt_file=resolve_prompt(args.prompt), with_tools=not args.no_tools,
-                       think_live=args.think_live), api_key,
+                       think_live=args.think_live, memory_row=memory_row, history=history), api_key,
         speaker=NullSpeaker() if text_mode else Speaker(),
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,
@@ -134,6 +161,13 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
         echo_guard=not text_mode and not args.headphones,
     )
     session.info(f"transcript: {transcript.path}")
+    if memory_row:
+        session.info(f"memory: returning caller {memory.first_name(memory_row) or '(no name)'}, "
+                     f"{memory_row['call_count']} earlier call(s)")
+    elif args.caller:
+        session.info("memory: new caller, a summary will be saved at the end of the call")
+    else:
+        session.info("memory: no --caller given, so nothing will be remembered")
     if session.echo_guard:
         session.info("echo guard on: the mic is muted while Maya speaks, so wait for her to finish. "
                      "Wearing headphones? Add --headphones to be able to interrupt her")
@@ -144,6 +178,7 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
     finally:
         if chaos:
             chaos.stop()  # wake any slow tool so Ctrl+C is not held up
+        save_fallback_summary(state, args.caller)
 
 
 def main(argv=None) -> int:
@@ -157,7 +192,9 @@ def main(argv=None) -> int:
     if args.tool_timeout <= 0:
         print("--tool-timeout must be more than zero.")
         return 2
-    args.caller = "".join(ch for ch in args.caller if ch.isdigit())  # keep digits only
+    if args.caller and not memory.normalise_phone(args.caller):
+        print(f"Ignoring --caller '{args.caller}': it has no digits, so the caller is unknown.")
+    args.caller = memory.normalise_phone(args.caller)
 
     api_key = load_api_key()
     if not api_key:

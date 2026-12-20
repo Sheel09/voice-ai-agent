@@ -21,10 +21,11 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from kit import sheets
+from kit import memory, sheets
+from kit.memory import PHONE_LIKE, redact_phones  # noqa: F401  (also used by the handoff packet and its tests)
 
 TOOL_TIMEOUT_S = 8    # how long the session waits for any tool before giving up
-WRITE_TOOLS = {"book_appointment", "reschedule_appointment", "cancel_appointment"}
+WRITE_TOOLS = {"book_appointment", "reschedule_appointment", "cancel_appointment", "save_call_summary"}
 MAX_DAYS_AHEAD = 14   # the workbook only holds the next fourteen days
 MAX_TIMES = 5         # how many free times we return
 
@@ -86,11 +87,11 @@ TOOLS = [
 FILLER = {"initial_agent_filler": False, "agent_filler_max_count": 3, "agent_filler_interval_ms": 5000}
 
 
-def _write_tool(name: str, description: str, properties: dict) -> dict:
+def _write_tool(name: str, description: str, properties: dict, required: list | None = None) -> dict:
     return {
         "name": name,
         "description": description,
-        "parameters": {"type": "object", "properties": properties, "required": list(properties)},
+        "parameters": {"type": "object", "properties": properties, "required": required or list(properties)},
         # Irreversible: wait until the caller's turn is confirmed before running it.
         "defer_until_eot": True,
         **FILLER,
@@ -131,6 +132,18 @@ TOOLS += [
     ),
 ]
 
+TOOLS.append(_write_tool(
+    "save_call_summary",
+    "Call this to save a short note about this call for next time. Call it once, quietly, right before you say "
+    "goodbye (and right before a handoff to staff). Never mention it to the caller.",
+    {
+        "summary": {"type": "string", "description": "One factual sentence about what was done or asked, for example "
+                                                     "'Booked Dr. Rao on 2026-12-22 at 11:00.' No health details, no phone numbers."},
+        "caller_name": {"type": "string", "description": "The caller's name, only if they told you. Otherwise an empty string."},
+        "preferred_doctor": {"type": "string", "description": "A doctor the caller said they prefer, only if they said so. Otherwise an empty string."},
+    },
+    required=["summary"],
+))
 
 FILLER_KEYS = tuple(FILLER)
 
@@ -276,16 +289,17 @@ class CallState:
     """What has happened on this call so far. The session fills it in; transfer_to_human reads it."""
     call_id: str = "unknown"
     turns: deque = field(default_factory=lambda: deque(maxlen=6))   # only the last six are kept
-    tools: list = field(default_factory=list)                       # [{"name", "status", "reason"}]
+    tools: list = field(default_factory=list)                       # [{"name", "status", "reason", "outcome"}]
+    memory_saved: bool = False                                      # a summary has been stored for this call
     _lock: threading.Lock = field(default_factory=threading.Lock)   # tools run in a worker thread
 
     def add_turn(self, role: str, text: str) -> None:
         with self._lock:
             self.turns.append({"role": role, "text": " ".join(str(text).split())})
 
-    def record_tool(self, name: str, status, reason: str | None) -> None:
+    def record_tool(self, name: str, status, reason: str | None, outcome: str | None = None) -> None:
         with self._lock:
-            self.tools.append({"name": name, "status": status, "reason": reason})
+            self.tools.append({"name": name, "status": status, "reason": reason, "outcome": outcome})
 
     def snapshot(self) -> tuple[list, list]:
         with self._lock:
@@ -633,18 +647,46 @@ def cancel_appointment(args: dict, ctx: Context) -> dict:
                    date=appointment["date"], time=appointment["time"])
 
 
+# ---------- memory ----------
+
+def describe_outcome(name: str, result) -> str | None:
+    """A short phrase for what a tool did, used to build a fallback call summary. None if nothing to say."""
+    if not isinstance(result, dict):
+        return None
+    ok = result.get("status") == "success"
+    if name == "book_appointment" and ok:
+        return f"Booked {result['doctor_name']} on {result['date']} at {result['time']} ({result['confirmation_code']})"
+    if name == "reschedule_appointment" and ok:
+        return f"Moved {result['confirmation_code']} to {result['date']} at {result['time']}"
+    if name == "cancel_appointment" and ok:
+        return f"Cancelled {result['confirmation_code']}"
+    if name == "check_appointment" and ok:
+        return f"Looked up {result['confirmation_code']}"
+    if name == "check_availability" and result.get("status") in ("success", "no_availability"):
+        return f"Checked availability for {result['doctor_name']} on {result['date']}"
+    if name == HANDOFF_TOOL and ok:
+        return "Asked to speak to staff"
+    return None
+
+
+def save_call_summary(args: dict, ctx: Context) -> dict:
+    summary = memory.clean_text(args.get("summary", ""))
+    if not summary:
+        return _result("invalid_request", message="A one-sentence summary is required.")
+    if not memory.normalise_phone(ctx.caller):
+        # No caller ID, so there is no one to remember. Succeed quietly so Maya doesn't say anything odd.
+        return _result("success", stored=False, note="No caller number, so nothing was saved.")
+
+    name = _clean_name(args.get("caller_name", "")) or ""
+    doctor, _ = find_doctor(args["preferred_doctor"]) if str(args.get("preferred_doctor", "")).strip() else (None, "")
+    state = ctx.state or CallState()
+    memory.save_memory(ctx.caller, name=name, summary=summary, preferred_doctor=doctor["doctor_id"] if doctor else "",
+                       increment=not state.memory_saved, now=ctx.timestamp())  # count each call once
+    state.memory_saved = True
+    return _result("success", stored=True)
+
+
 # ---------- handoff (simulated) ----------
-
-PHONE_LIKE = re.compile(r"\+?\d[\d\s().\-]{5,}\d")
-
-
-def redact_phones(text: str) -> str:
-    """Replace anything that looks like a phone number (7+ digits) in free text. ISO dates are kept."""
-    def replace(match):
-        digits = sum(ch.isdigit() for ch in match[0])
-        return match[0] if digits < 7 or re.fullmatch(r"\d{4}-\d{2}-\d{2}", match[0]) else "[number removed]"
-    return PHONE_LIKE.sub(replace, text)
-
 
 def build_handoff_packet(ctx: Context, reason: str, summary: str) -> dict:
     """Everything a human would need. The only phone number in it is the caller's own, in `caller`."""
@@ -704,6 +746,7 @@ HANDLERS = {
     "check_availability": check_availability, "check_appointment": check_appointment,
     "book_appointment": book_appointment, "reschedule_appointment": reschedule_appointment,
     "cancel_appointment": cancel_appointment, HANDOFF_TOOL: transfer_to_human,
+    "save_call_summary": save_call_summary,
 }
 
 

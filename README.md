@@ -71,7 +71,9 @@ Put your key in `.env` first (see Setup), then pick a mode:
 | `python agent.py --headphones` | Voice with headphones on: the mic stays open, so you can interrupt Maya mid-sentence. |
 | `python agent.py --text` | **Typing.** You type what the caller says, Maya's replies print as text. Type `/quit` to end. No audio hardware needed. |
 | `python agent.py --script scripts/first_call.txt` | **Replay.** Plays the caller lines from a file, one per line (blank lines and `#` comments are ignored). Works in Google Colab. |
-| `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v5). v1 knows no schedule, v2 can only read it, v3 can also book, v4 adds edge-case and failure handling, v5 adds the simulated human handoff. Add `--no-tools` to compare Maya with and without tools. |
+| `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v6). v1 knows no schedule, v2 can only read it, v3 can also book, v4 adds edge-case and failure handling, v5 adds the simulated human handoff, v6 adds memory across calls. Add `--no-tools` to compare Maya with and without tools. |
+| `--caller NUMBER` | A **mock caller ID**: stands in for the number a real phone line would give. Maya remembers callers between calls (try `9000000001`). Without it the caller is unknown and nothing is remembered. |
+| `--resume last` | Continue a dropped call: replays the last transcript into Maya's context. |
 | `--chaos MODE` | Break the tools on purpose to practise failure handling: `locked`, `slow`, `error`, `flaky` or `garbage` (also settable with the `CHAOS_MODE` environment variable). A banner shows which mode is active. |
 | `--tool-timeout SECONDS` | How long to wait for a tool before giving up (default 8). Try `--chaos slow --tool-timeout 2`. |
 | `--think-live` | Turns on Deepgram's Think Live (spoken filler while a tool runs). Off by default: it also adds backchannels and presence checks, and it has not been tried against the live server here. |
@@ -98,6 +100,11 @@ writes will fail with a "workbook is locked" message (Windows locks open files).
 asked for) and `TOOL <-` (what the tool answered) lines. Try `python agent.py --script scripts/availability_call.txt` or `scripts/booking_call.txt`.
 The schedule covers the next 14 days from the day you ran `make_data.py`; if Maya says the data is out
 of date, run `python make_data.py --yes`.
+
+### Memory across calls
+Run `python agent.py --caller 9000000001` and Maya greets Aarav by name and knows what happened last time.
+At the end of each call she saves a one-sentence summary to the `customers` sheet (or the client saves a fallback
+if she forgot). `docs/memory.md` shows the three memory layers and what is stored.
 
 ### Asking for a person (simulated)
 Say "I'd like to talk to someone" and Maya calls `transfer_to_human`. The terminal prints a block starting
