@@ -16,8 +16,10 @@ FAKE_AUDIO = b"\x01\x00" * 480  # 20 ms of "audio"
 
 
 class FakeDeepgram:
-    def __init__(self, echo_user_text: bool = True):
+    def __init__(self, echo_user_text: bool = True, closing_reply: str | None = None, stray_done: bool = False):
         self.echo_user_text = echo_user_text
+        self.closing_reply = closing_reply  # what Maya says after a transfer_to_human result (None = silence)
+        self.stray_done = stray_done        # send an AgentAudioDone for the sentence BEFORE the tool call first
         self.received: list[dict] = []      # every JSON message from the client, in order
         self.audio_blocks = 0               # binary frames from the client (microphone)
         self.audio_bytes = 0
@@ -87,6 +89,11 @@ class FakeDeepgram:
             await self._send(ws, {"type": "SettingsApplied"})
             if message["agent"].get("greeting"):
                 await self._speak(ws, message["agent"]["greeting"])
+        elif kind == "FunctionCallResponse" and message.get("name") == "transfer_to_human" and self.closing_reply:
+            if self.stray_done:
+                await self._send(ws, {"type": "AgentAudioDone"})
+                await asyncio.sleep(0.2)
+            await self._speak(ws, self.closing_reply)
         elif kind == "InjectUserMessage":
             if self.echo_user_text:
                 await self._send(ws, {"type": "ConversationText", "role": "user", "content": message["content"]})

@@ -17,7 +17,7 @@ def test_settings_shape():
     assert s["agent"]["greeting"].startswith("Hello, thank you for calling Riverside Family Clinic.")
     names = [f["name"] for f in s["agent"]["think"]["functions"]]
     assert names == ["check_availability", "check_appointment", "book_appointment",
-                     "reschedule_appointment", "cancel_appointment"]
+                     "reschedule_appointment", "cancel_appointment", "transfer_to_human"]
     assert all("endpoint" not in f for f in s["agent"]["think"]["functions"])  # no endpoint = client-side
 
 
@@ -29,7 +29,7 @@ def test_prompt_choice_by_version_or_path(tmp_path):
     assert settings.resolve_prompt("v1").name == "prompt_v1.md"
     assert settings.resolve_prompt("2").name == "prompt_v2.md"
     assert settings.resolve_prompt(str(tmp_path / "x.md")) == tmp_path / "x.md"
-    assert settings.DEFAULT_PROMPT == "v4"
+    assert settings.DEFAULT_PROMPT == "v5"
 
 
 def test_v2_prompt_has_tool_rules_and_no_schedule_denial():
@@ -92,7 +92,7 @@ def test_auth_header_uses_token_scheme():
 
 def test_write_tools_are_deferred_and_read_tools_are_not():
     functions = {f["name"]: f for f in settings.build_settings(today=TODAY)["agent"]["think"]["functions"]}
-    for name in ("book_appointment", "reschedule_appointment", "cancel_appointment"):
+    for name in ("book_appointment", "reschedule_appointment", "cancel_appointment", "transfer_to_human"):
         assert functions[name]["defer_until_eot"] is True
     for name in ("check_availability", "check_appointment"):
         assert "defer_until_eot" not in functions[name]

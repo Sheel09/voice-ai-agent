@@ -329,8 +329,8 @@ def test_cancelled_function_call_gets_no_response(tmp_path, monkeypatch):
 def test_settings_on_the_wire_defer_the_write_tools(tmp_path):
     server, _ = run_text_session(tmp_path, [])
     functions = {f["name"]: f for f in server.received[0]["agent"]["think"]["functions"]}
-    assert len(functions) == 5
-    assert all(functions[n].get("defer_until_eot") for n in ("book_appointment", "reschedule_appointment", "cancel_appointment"))
+    assert len(functions) == 6
+    assert all(functions[n].get("defer_until_eot") for n in ("book_appointment", "reschedule_appointment", "cancel_appointment", "transfer_to_human"))
     assert not any(functions[n].get("defer_until_eot") for n in ("check_availability", "check_appointment"))
 
 

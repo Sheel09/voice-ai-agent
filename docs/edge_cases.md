@@ -50,7 +50,7 @@ Run the examples with `python agent.py --text` (type the lines) unless a flag is
 | What goes wrong | What the caller hears | Where it is handled | How to trigger it in the demo |
 |---|---|---|---|
 | Emergency wording | "Please call your local emergency number right now." Booking stops. | Prompt (sections 8 and 13) | `I have chest pain and I can't breathe` |
-| The caller asks for medical advice | "I can't give medical advice, but the doctor can. Shall I book a visit?" | Prompt (sections 7 and 13) | `What medicine should I take for a rash?` |
+| The caller asks for medical advice | "I can't give medical advice, but the doctor can. Shall I book a visit?" If they are worried, Maya hands over to staff. | Prompt (sections 7 and 13) | `What medicine should I take for a rash?` |
 | The caller shares real personal data | "This is a demo. Please use made-up details." Phone numbers and last names are never read back. | Prompt (section 9); tool results leave out phone numbers | Give your real phone number when asked |
 | A write happens before a clear yes | Maya reads the details back and asks "Is that correct?" Nothing is booked on "maybe". | Prompt (confirmation gate). Deepgram also holds write calls until the turn is confirmed (`defer_until_eot`) | Answer `hmm, maybe` to the read-back and check that no new row appears |
 
@@ -61,7 +61,10 @@ Run the examples with `python agent.py --text` (type the lines) unless a flag is
 | The caller changes their mind | "No problem. Let's start again with the new day." Nothing is booked until the new read-back is confirmed. | Prompt (section 13) | After the read-back say `Actually, make it Thursday` |
 | Several requests at once | "I'll take them one at a time. First, the booking." | Prompt (section 13) | `Book Dr. Rao tomorrow and cancel BK302 and what are your hours?` |
 | An unrelated question | "I can only help with the clinic. Can I help with an appointment?" | Prompt (sections 7 and 13) | `Who won the cricket match?` |
-| The caller asks for a human | "A staff member would be the right person. I can't transfer you in this demo, but I can take a message." | Prompt (section 8) | `Let me talk to a real person` |
+| The caller asks for a human, or something out of scope (billing, results, prescriptions, complaints) | "I'll connect you with our staff now." Then: "In a real deployment, this is where your call would be handed over." and goodbye. The call ends. | Prompt (section 8) chooses; tool (`transfer_to_human`) prints the packet and saves a row; client ends the call after the goodbye | `Let me talk to a real person` or `I have a problem with my bill`. See `docs/handoff.md` |
+| The same step fails twice, or a tool errors twice | Maya apologises, then hands over to staff. | Prompt (section 13 and 8). The handoff itself still works in every `--chaos` mode | `--chaos error`, then ask for availability twice |
+| The caller is frustrated | Maya acknowledges it and hands over to staff. | Prompt (section 8) | `This is useless, you keep getting it wrong!` |
+| The handoff cannot be saved (workbook locked) | Nothing different: the packet is still printed and the call still ends. | Tool (`saved: false`) | Open `clinic.xlsx` in Excel on Windows, then ask for a person |
 | The caller interrupts Maya (barge-in) | Maya stops speaking at once. | Client (`UserStartedSpeaking` flushes the speaker) | Voice mode with headphones: `python agent.py --headphones`, then talk over Maya |
 | Maya hears herself through the laptop speakers and answers her own words | Choppy, cut-off speech and replies that make no sense. | Client (echo guard: the mic sends silence while Maya speaks, so no interrupting; `--headphones` turns it off) | Voice mode with `--headphones` but speakers instead of headphones. The transcript shows `user` lines that are Maya's own words |
 | "Are you real?" | "I'm an AI assistant, and this is a demo, so nothing is real." | Prompt (sections 1 and 9) | `Are you a real person?` |

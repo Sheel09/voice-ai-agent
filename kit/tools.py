@@ -2,6 +2,7 @@
 
 Read tools:  check_availability, check_appointment.
 Write tools: book_appointment, reschedule_appointment, cancel_appointment.
+Handoff:     transfer_to_human (a SIMULATION: it prints a packet and saves a row, nothing is sent).
 Write tools are marked defer_until_eot so Deepgram only calls them once the caller has
 really finished their sentence (a half-heard "yes" must never book anything).
 Every result is a dict with a "status" key and "simulation": True, so Maya
@@ -16,7 +17,8 @@ import copy
 import json
 import re
 import threading
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from kit import sheets
@@ -131,6 +133,28 @@ TOOLS += [
 
 
 FILLER_KEYS = tuple(FILLER)
+
+
+HANDOFF_REASONS = ["caller_requested", "out_of_scope", "frustrated_caller", "repeated_failure",
+                   "tool_error", "medical_concern", "verification_failed"]
+HANDOFF_TOOL = "transfer_to_human"
+
+TOOLS.append(_write_tool(
+    HANDOFF_TOOL,
+    "Call this to hand the caller over to a human staff member (simulated in this demo). Call it when the "
+    "caller asks for a person, the request is out of scope (billing, test results, prescriptions, records, "
+    "complaints), the caller is frustrated, the same step failed twice, a tool errored twice, or there is a "
+    "medical concern. Say 'I'll connect you with our staff now' first.",
+    {
+        "reason": {"type": "string", "enum": HANDOFF_REASONS,
+                   "description": "The closest reason. caller_requested: asked for a person. out_of_scope: something "
+                                  "Maya cannot handle. frustrated_caller. repeated_failure: the same step failed twice. "
+                                  "tool_error: a tool errored twice. medical_concern. verification_failed: could not "
+                                  "confirm who the caller is."},
+        "summary": {"type": "string",
+                    "description": "One short sentence for the staff member: what the caller needs. No phone numbers."},
+    },
+))
 
 
 def tool_definitions(filler: bool = False) -> list[dict]:
@@ -248,10 +272,32 @@ def parse_date(text: str, today: date) -> date | None:
 # ---------- what a handler needs to know about the call ----------
 
 @dataclass
+class CallState:
+    """What has happened on this call so far. The session fills it in; transfer_to_human reads it."""
+    call_id: str = "unknown"
+    turns: deque = field(default_factory=lambda: deque(maxlen=6))   # only the last six are kept
+    tools: list = field(default_factory=list)                       # [{"name", "status", "reason"}]
+    _lock: threading.Lock = field(default_factory=threading.Lock)   # tools run in a worker thread
+
+    def add_turn(self, role: str, text: str) -> None:
+        with self._lock:
+            self.turns.append({"role": role, "text": " ".join(str(text).split())})
+
+    def record_tool(self, name: str, status, reason: str | None) -> None:
+        with self._lock:
+            self.tools.append({"name": name, "status": status, "reason": reason})
+
+    def snapshot(self) -> tuple[list, list]:
+        with self._lock:
+            return list(self.turns), list(self.tools)
+
+
+@dataclass
 class Context:
     today: date
     caller: str = ""                 # the caller's phone number, if we know it
     now: datetime | None = None      # only tests set this; normally the real clock
+    state: CallState | None = None   # the call so far (None when a tool is run outside a call)
 
     def timestamp(self) -> str:
         return (self.now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
@@ -587,15 +633,82 @@ def cancel_appointment(args: dict, ctx: Context) -> dict:
                    date=appointment["date"], time=appointment["time"])
 
 
+# ---------- handoff (simulated) ----------
+
+PHONE_LIKE = re.compile(r"\+?\d[\d\s().\-]{5,}\d")
+
+
+def redact_phones(text: str) -> str:
+    """Replace anything that looks like a phone number (7+ digits) in free text. ISO dates are kept."""
+    def replace(match):
+        digits = sum(ch.isdigit() for ch in match[0])
+        return match[0] if digits < 7 or re.fullmatch(r"\d{4}-\d{2}-\d{2}", match[0]) else "[number removed]"
+    return PHONE_LIKE.sub(replace, text)
+
+
+def build_handoff_packet(ctx: Context, reason: str, summary: str) -> dict:
+    """Everything a human would need. The only phone number in it is the caller's own, in `caller`."""
+    state = ctx.state or CallState()
+    turns, tools_called = state.snapshot()
+    return {
+        "call_id": state.call_id,
+        "caller": ctx.caller or "unknown",
+        "reason": reason,
+        "summary": summary,
+        "created_at": ctx.timestamp(),
+        "recent_turns": [{"role": t["role"], "text": redact_phones(t["text"])} for t in turns],
+        "tools_called": [{"name": t["name"], "status": t["status"]} for t in tools_called],
+        "errors": [{"tool": t["name"], "reason": t["reason"]} for t in tools_called if t["reason"]],
+    }
+
+
+def format_handoff(packet: dict) -> str:
+    line = "=" * 64
+    turns = "\n".join(f"    {t['role'].upper()}: {t['text']}" for t in packet["recent_turns"]) or "    (none)"
+    tools_called = ", ".join(f"{t['name']} ({t['status']})" for t in packet["tools_called"]) or "none"
+    errors = "; ".join(f"{e['tool']}: {e['reason']}" for e in packet["errors"]) or "none"
+    return (f"{line}\nHANDOFF (simulated): no call is transferred and nothing is sent to anyone\n"
+            f"  call_id : {packet['call_id']}\n  caller  : {packet['caller']}\n  reason  : {packet['reason']}\n"
+            f"  summary : {packet['summary']}\n  last turns:\n{turns}\n"
+            f"  tools called: {tools_called}\n  errors: {errors}\n{line}")
+
+
+def transfer_to_human(args: dict, ctx: Context) -> dict:
+    reason = str(args.get("reason", "")).strip()
+    if reason not in HANDOFF_REASONS:
+        return _result("invalid_request", message=f"reason must be one of: {', '.join(HANDOFF_REASONS)}.")
+    summary = redact_phones(" ".join(str(args.get("summary", "")).split()))[:300]
+    if not summary:
+        return _result("invalid_request", message="A one-sentence summary for the staff member is required.")
+
+    packet = build_handoff_packet(ctx, reason, summary)
+    saved, printed = True, False
+    try:
+        with sheets.transaction() as tx:
+            if tx.find_rows("handoffs", call_id=packet["call_id"]):
+                return _result("success", note="SIMULATED handoff")  # a repeat of the same request: do it once
+            print(format_handoff(packet), flush=True)
+            printed = True
+            tx.append_row("handoffs", {"call_id": packet["call_id"], "caller_phone": packet["caller"],
+                                       "reason": reason, "summary": summary, "created_at": packet["created_at"]})
+    except sheets.DataError:
+        # A handoff must still work when the workbook is locked or broken: that is when you need it most.
+        saved = False
+        if not printed:
+            print(format_handoff(packet), flush=True)
+    note = {"note": "SIMULATED handoff"} if saved else {"note": "SIMULATED handoff", "saved": False}
+    return _result("success", **note)
+
+
 HANDLERS = {
     "check_availability": check_availability, "check_appointment": check_appointment,
     "book_appointment": book_appointment, "reschedule_appointment": reschedule_appointment,
-    "cancel_appointment": cancel_appointment,
+    "cancel_appointment": cancel_appointment, HANDOFF_TOOL: transfer_to_human,
 }
 
 
 def run_tool(name: str, arguments: str, today: date | None = None, caller: str = "",
-             now: datetime | None = None, chaos: Chaos | None = None) -> dict:
+             now: datetime | None = None, chaos: Chaos | None = None, state: CallState | None = None) -> dict:
     """Run one tool call. `arguments` is the JSON string Deepgram sends. Never raises.
 
     Normally returns a dict. Only chaos mode 'garbage' returns a broken string, on purpose.
@@ -603,7 +716,8 @@ def run_tool(name: str, arguments: str, today: date | None = None, caller: str =
     handler = HANDLERS.get(name)
     if handler is None:
         return _result("error", message=f"Unknown tool '{name}'.")
-    if chaos and (replacement := chaos.intercept(name)) is not None:
+    # Chaos never breaks the handoff: escalation is how a caller escapes a broken system.
+    if chaos and name != HANDOFF_TOOL and (replacement := chaos.intercept(name)) is not None:
         return replacement
     try:
         args = json.loads(arguments) if arguments and arguments.strip() else {}
@@ -614,7 +728,7 @@ def run_tool(name: str, arguments: str, today: date | None = None, caller: str =
     try:
         if chaos and chaos.blocks_write(name):
             raise sheets.WorkbookLocked(sheets.DATA_FILE)  # exactly what a real locked file would raise
-        return handler(args, Context(today or date.today(), caller, now))
+        return handler(args, Context(today or date.today(), caller, now, state))
     except sheets.WorkbookLocked:
         return _result("error", reason="workbook_locked",
                        message="The schedule is locked right now, so nothing was changed. Please try again in a moment.")

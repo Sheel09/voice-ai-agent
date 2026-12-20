@@ -18,10 +18,12 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from kit.settings import AGENT_URL, PROJECT_ROOT, auth_headers
-from kit.tools import TOOL_TIMEOUT_S, failure_reason, run_tool, timeout_result
+from kit.tools import HANDOFF_TOOL, TOOL_TIMEOUT_S, CallState, failure_reason, run_tool, timeout_result
 
 KEEPALIVE_INTERVAL_S = 8       # Deepgram: one KeepAlive every 8 s while no audio is sent
 AUDIO_DONE_TIMEOUT_S = 30      # don't wait forever for a reply in text mode
+HANDOFF_CLOSING_TIMEOUT_S = 20 # after a handoff: longest we wait for Maya's goodbye before hanging up
+PLAYBACK_DRAIN_MAX_S = 10      # ...and for her audio to finish playing out of the speaker
 TRANSCRIPT_DIR = PROJECT_ROOT / "transcripts"
 
 SPEAKER_LABELS = {"user": "CALLER", "assistant": "MAYA"}
@@ -80,7 +82,8 @@ class Session:
     def __init__(self, settings: dict, api_key: str, speaker, transcript: Transcript, *,
                  mic=None, verbose: bool = False, url: str = AGENT_URL,
                  keepalive_s: float = KEEPALIVE_INTERVAL_S, tool_runner=run_tool,
-                 tool_timeout_s: float = TOOL_TIMEOUT_S, echo_guard: bool = False):
+                 tool_timeout_s: float = TOOL_TIMEOUT_S, echo_guard: bool = False,
+                 call_state: CallState | None = None, handoff_timeout_s: float = HANDOFF_CLOSING_TIMEOUT_S):
         self.settings = settings
         self.api_key = api_key
         self.speaker = speaker
@@ -91,6 +94,13 @@ class Session:
         self.keepalive_s = keepalive_s
         self.tool_runner = tool_runner      # swappable in tests
         self.tool_timeout_s = tool_timeout_s
+        self.state = call_state or CallState()   # shared with the tools (see agent.py)
+        self.handoff_timeout_s = handoff_timeout_s
+        self._handoff_pending = False            # a handoff was requested; its goodbye has not been heard yet
+        self._handoff_sent = asyncio.Event()     # we sent the handoff result to Deepgram
+        self._closing_done = asyncio.Event()     # Maya finished her goodbye (AgentAudioDone after her words)
+        self._closing_text_seen = False
+        self.handed_off = False
         self.echo_guard = echo_guard        # mute the mic while Maya speaks (for laptop speakers)
         self.server_error: dict | None = None  # set when Deepgram sends an Error
         self._calls: dict[str, asyncio.Task] = {}  # function calls we are working on, by id
@@ -128,6 +138,7 @@ class Session:
         """Text mode: pretend the caller said `text`, then wait for the agent to finish talking."""
         self._agent_done.clear()
         self._injected.append(text.strip())
+        self.state.add_turn("caller", text)
         if echo:
             self.show("CALLER", text)
         await self.send_json({"type": "InjectUserMessage", "content": text})
@@ -179,6 +190,9 @@ class Session:
         if data.get("role") == "user" and text.strip() in self._injected:
             self._injected.remove(text.strip())  # we already printed this line when we sent it
             return
+        self.state.add_turn("caller" if data.get("role") == "user" else "maya", text)
+        if self._handoff_pending and data.get("role") == "assistant":
+            self._closing_text_seen = True  # this is her goodbye, not the sentence before the tool call
         self.show(label, text)
 
     def on_UserStartedSpeaking(self, data):
@@ -188,6 +202,8 @@ class Session:
 
     def on_AgentAudioDone(self, data):
         self._agent_done.set()
+        if self._handoff_pending and self._closing_text_seen:
+            self._closing_done.set()
 
     def on_FunctionCallRequest(self, data):
         for call in data.get("functions", []):
@@ -237,8 +253,14 @@ class Session:
                                      "result": result, "duration_ms": elapsed_ms})
         if reason:
             self.failure("tool_failed", reason, tool=name)
+        self.state.record_tool(name, status, reason)
+        handoff_ok = name == HANDOFF_TOOL and status == "success"
+        if handoff_ok:
+            self._handoff_pending = True  # from now on, listen for Maya's goodbye
         try:
             await self.send_json({"type": "FunctionCallResponse", "id": call_id, "name": name, "content": content})
+            if handoff_ok:
+                self._handoff_sent.set()
         except ConnectionClosed:
             self.failure("connection_lost", "could not send the tool result", tool=name)
         self._calls.pop(call_id, None)
@@ -294,6 +316,21 @@ class Session:
         except ConnectionClosed:
             await asyncio.Event().wait()  # let receive_loop explain what happened
 
+    async def handoff_watcher(self) -> None:
+        """After a handoff: let Maya say goodbye, then end the call (it is only a simulation)."""
+        await self._handoff_sent.wait()
+        try:
+            await asyncio.wait_for(self._closing_done.wait(), self.handoff_timeout_s)
+        except asyncio.TimeoutError:
+            self.info(f"no goodbye heard within {self.handoff_timeout_s:g}s, ending the call anyway")
+        # AgentAudioDone only means the server has SENT the audio; wait until the speaker has played it.
+        waited = 0.0
+        while self.speaker.is_active() and waited < PLAYBACK_DRAIN_MAX_S:
+            await asyncio.sleep(0.1)
+            waited += 0.1
+        self.handed_off = True
+        self.info("handoff complete (simulated), ending the call")
+
     # ---------- lifecycle ----------
 
     async def _handshake(self) -> None:
@@ -320,7 +357,7 @@ class Session:
             async with connect(self.url, additional_headers=auth_headers(self.api_key), open_timeout=15) as ws:
                 self.ws = ws
                 await self._handshake()
-                jobs = [self.receive_loop(), driver(self)]
+                jobs = [self.receive_loop(), driver(self), self.handoff_watcher()]
                 if self.mic:
                     self.mic.start()
                     jobs.append(self.mic_loop())
@@ -334,6 +371,8 @@ class Session:
             reason = f"error: {type(error).__name__}"
             raise
         finally:
+            if self.handed_off and reason == "finished":
+                reason = "handoff"
             for task in self._calls.values():
                 task.cancel()
             if self.mic:

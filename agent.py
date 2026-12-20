@@ -18,7 +18,7 @@ from pathlib import Path
 from kit.audio import AudioUnavailable, MicCapture, NullSpeaker, Speaker
 from kit.session import Session, SessionError, Transcript, explain_error
 from kit.settings import DEFAULT_PROMPT, build_settings, load_api_key, resolve_prompt
-from kit.tools import CHAOS_MODES, TOOL_TIMEOUT_S, data_warning, make_chaos, run_tool
+from kit.tools import CHAOS_MODES, TOOL_TIMEOUT_S, CallState, data_warning, make_chaos, run_tool
 
 QUIT_WORDS = {"/quit", "quit", "exit"}
 
@@ -122,13 +122,15 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
     if chaos:
         print(chaos.banner(), flush=True)  # nobody should mistake a broken demo for a real bug
     transcript = Transcript()
+    state = CallState(call_id=transcript.path.stem)  # shared: the session fills it, transfer_to_human reads it
     session = Session(
         build_settings(prompt_file=resolve_prompt(args.prompt), with_tools=not args.no_tools,
                        think_live=args.think_live), api_key,
         speaker=NullSpeaker() if text_mode else Speaker(),
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,
-        tool_runner=partial(run_tool, caller=args.caller, chaos=chaos), tool_timeout_s=args.tool_timeout,
+        tool_runner=partial(run_tool, caller=args.caller, chaos=chaos, state=state), tool_timeout_s=args.tool_timeout,
+        call_state=state,
         echo_guard=not text_mode and not args.headphones,
     )
     session.info(f"transcript: {transcript.path}")
