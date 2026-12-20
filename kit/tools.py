@@ -128,7 +128,13 @@ TOOLS += [
 
 
 def tool_definitions() -> list[dict]:
-    return copy.deepcopy(TOOLS)  # a copy, so nobody can change the originals by accident
+    """Copies of the tool definitions. The agent_filler_* fields are dropped: Deepgram only accepts them
+    together with agent.think_live (a real server answered INVALID_SETTINGS), so the demo leaves them out."""
+    definitions = copy.deepcopy(TOOLS)
+    for definition in definitions:
+        for key in ("initial_agent_filler", "agent_filler_max_count", "agent_filler_interval_ms"):
+            definition.pop(key, None)
+    return definitions
 
 
 # ---------- doctors ----------
