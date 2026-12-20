@@ -1,6 +1,9 @@
 """The agent's tools: definitions (what the LLM sees) and handlers (what we run).
 
-Phase 2 has two READ tools: check_availability and check_appointment.
+Read tools:  check_availability, check_appointment.
+Write tools: book_appointment, reschedule_appointment, cancel_appointment.
+Write tools are marked defer_until_eot so Deepgram only calls them once the caller has
+really finished their sentence (a half-heard "yes" must never book anything).
 Every result is a dict with a "status" key and "simulation": True, so Maya
 (and you, reading the transcript) can always tell this is a demo.
 
@@ -12,7 +15,8 @@ Dates the caller may say, parsed by parse_date() against today's date:
 import copy
 import json
 import re
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 
 from kit import sheets
 
@@ -71,6 +75,55 @@ TOOLS = [
         "agent_filler_max_count": 3,
         "agent_filler_interval_ms": 5000,
     },
+]
+
+
+FILLER = {"initial_agent_filler": False, "agent_filler_max_count": 3, "agent_filler_interval_ms": 5000}
+
+
+def _write_tool(name: str, description: str, properties: dict) -> dict:
+    return {
+        "name": name,
+        "description": description,
+        "parameters": {"type": "object", "properties": properties, "required": list(properties)},
+        # Irreversible: wait until the caller's turn is confirmed before running it.
+        "defer_until_eot": True,
+        **FILLER,
+    }
+
+
+_TIME_HELP = "The appointment time as 24-hour HH:MM, exactly as returned by check_availability, e.g. '14:30'."
+_DATE_HELP = "The day as YYYY-MM-DD."
+
+TOOLS += [
+    _write_tool(
+        "book_appointment",
+        "Call this to book an appointment, but ONLY after you have read back the caller's name, doctor, "
+        "day and time, asked 'Is that correct?', and the caller clearly said yes. "
+        "The time must be one that check_availability returned.",
+        {
+            "patient_name": {"type": "string", "description": "The caller's first and last name, as they said it."},
+            "service": {"type": "string", "description": "The doctor's name or kind of care, e.g. 'Dr. Rao', 'children', 'skin'."},
+            "date": {"type": "string", "description": _DATE_HELP},
+            "time": {"type": "string", "description": _TIME_HELP},
+        },
+    ),
+    _write_tool(
+        "reschedule_appointment",
+        "Call this to move an existing appointment to a new day or time, but ONLY after the caller gave "
+        "the confirmation code, you read back the change and asked 'Is that correct?', and they clearly said yes.",
+        {
+            "confirmation_code": {"type": "string", "description": "The confirmation code of the appointment to move, e.g. 'BK301'."},
+            "new_date": {"type": "string", "description": _DATE_HELP},
+            "new_time": {"type": "string", "description": _TIME_HELP},
+        },
+    ),
+    _write_tool(
+        "cancel_appointment",
+        "Call this to cancel an existing appointment, but ONLY after the caller gave the confirmation code, "
+        "you read back which appointment will be cancelled and asked 'Is that correct?', and they clearly said yes.",
+        {"confirmation_code": {"type": "string", "description": "The confirmation code of the appointment to cancel, e.g. 'BK301'."}},
+    ),
 ]
 
 
@@ -175,6 +228,43 @@ def parse_date(text: str, today: date) -> date | None:
     return None
 
 
+# ---------- what a handler needs to know about the call ----------
+
+@dataclass
+class Context:
+    today: date
+    caller: str = ""                 # the caller's phone number, if we know it
+    now: datetime | None = None      # only tests set this; normally the real clock
+
+    def timestamp(self) -> str:
+        return (self.now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse_time(text) -> str | None:
+    """'14:30', '2:30 pm', '9 am' -> 'HH:MM'. Returns None if unreadable."""
+    match = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", str(text).strip().lower().replace(".", ""))
+    if not match:
+        return None
+    hour, minute, half = int(match[1]), int(match[2] or 0), match[3]
+    if half:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if half == "pm" else 0)
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+
+
+def _day_problem(day: date, today: date) -> str:
+    """Why this day cannot be used, or '' if it is fine."""
+    if day < today:
+        return f"{day.isoformat()} is in the past. Please pick a day from tomorrow onward."
+    last = today + timedelta(days=MAX_DAYS_AHEAD)
+    if day > last:
+        return f"We only book up to {MAX_DAYS_AHEAD} days ahead, until {last.isoformat()}."
+    if day.weekday() == 6:
+        return f"The clinic is closed on Sundays ({day.isoformat()}). We are open Monday to Saturday."
+    return ""
+
+
 # ---------- results ----------
 
 def _result(status: str, **fields) -> dict:
@@ -202,7 +292,8 @@ def _next_free_day(doctor_id: str, after: date, today: date) -> date | None:
 
 # ---------- handlers ----------
 
-def check_availability(args: dict, today: date) -> dict:
+def check_availability(args: dict, ctx: Context) -> dict:
+    today = ctx.today
     doctor, problem = find_doctor(args.get("doctor_or_service", ""))
     if not doctor:
         return _result("invalid_request", message=problem)
@@ -210,13 +301,8 @@ def check_availability(args: dict, today: date) -> dict:
     day = parse_date(args.get("date", ""), today)
     if day is None:
         return _result("invalid_request", message=f"I could not understand the date '{args.get('date', '')}'. {DATE_HELP}")
-    if day < today:
-        return _result("invalid_request", message=f"{day.isoformat()} is in the past. Please pick a day from tomorrow onward.")
-    if day > today + timedelta(days=MAX_DAYS_AHEAD):
-        return _result("invalid_request", message=f"We only book up to {MAX_DAYS_AHEAD} days ahead, "
-                                                  f"until {(today + timedelta(days=MAX_DAYS_AHEAD)).isoformat()}.")
-    if day.weekday() == 6:
-        return _result("invalid_request", message=f"The clinic is closed on Sundays ({day.isoformat()}). We are open Monday to Saturday.")
+    if problem := _day_problem(day, today):
+        return _result("invalid_request", message=problem)
 
     times = _free_times(doctor["doctor_id"], day.isoformat())
     if not times:
@@ -234,7 +320,7 @@ def normalise_code(code) -> str:
     return re.sub(r"[^A-Za-z0-9]", "", str(code)).upper()
 
 
-def check_appointment(args: dict, today: date) -> dict:
+def check_appointment(args: dict, ctx: Context) -> dict:
     code = normalise_code(args.get("confirmation_code", ""))
     if not code:
         return _result("invalid_request", message="No confirmation code was given.")
@@ -250,10 +336,177 @@ def check_appointment(args: dict, today: date) -> dict:
                    appointment_status=appointment["status"])
 
 
-HANDLERS = {"check_availability": check_availability, "check_appointment": check_appointment}
+# ---------- write handlers ----------
+# Each one does its check AND its write inside ONE transaction, so another call can never
+# slip in between "the slot is free" and "now it is booked".
+
+def _minutes(clock: str) -> int:
+    hour, minute = clock.split(":")
+    return int(hour) * 60 + int(minute)
 
 
-def run_tool(name: str, arguments: str, today: date | None = None) -> dict:
+def _alternatives(tx, doctor_id: str, wanted_day: date, wanted_time: str, today: date, limit: int = 3) -> list[dict]:
+    """The free slots closest to what the caller asked for: same day first, then nearby days."""
+    last = today + timedelta(days=MAX_DAYS_AHEAD)
+    free = [row for row in tx.find_rows("slots", doctor_id=doctor_id, status="free")
+            if today < date.fromisoformat(row["date"]) <= last]
+    free.sort(key=lambda row: (abs((date.fromisoformat(row["date"]) - wanted_day).days),
+                               abs(_minutes(row["time"]) - _minutes(wanted_time)), row["date"], row["time"]))
+    return [{"date": row["date"], "day": _day_name(date.fromisoformat(row["date"])), "time": row["time"]}
+            for row in free[:limit]]
+
+
+def _read_day_and_time(date_text, time_text, today: date) -> tuple[date | None, str | None, str]:
+    """Parse and validate a requested day and time. Returns (day, time, problem)."""
+    day = parse_date(date_text, today)
+    if day is None:
+        return None, None, f"I could not understand the date '{date_text}'. {DATE_HELP}"
+    if problem := _day_problem(day, today):
+        return None, None, problem
+    clock = parse_time(time_text)
+    if clock is None:
+        return None, None, f"I could not understand the time '{time_text}'. Use a time like 14:30."
+    return day, clock, ""
+
+
+def _slot(tx, doctor_id: str, day: date, clock: str) -> dict | None:
+    rows = tx.find_rows("slots", doctor_id=doctor_id, date=day.isoformat(), time=clock)
+    return rows[0] if rows else None
+
+
+def _slot_unavailable(tx, doctor: dict, day: date, clock: str, today: date) -> dict:
+    return _result("slot_unavailable", doctor_name=doctor["name"], date=day.isoformat(), time=clock,
+                   message=f"{doctor['name']} is not free at {clock} on {day.isoformat()}.",
+                   alternatives=_alternatives(tx, doctor["doctor_id"], day, clock, today))
+
+
+def _no_such_slot(doctor: dict, day: date, clock: str) -> dict:
+    return _result("invalid_request",
+                   message=f"There is no slot for {doctor['name']} at {clock} on {day.isoformat()}. "
+                           "Appointments run every thirty minutes from 09:00 to 16:30.")
+
+
+def _clean_name(raw) -> str | None:
+    """A plausible person's name, or None. Rejects digits so phone numbers don't end up as names."""
+    name = " ".join(str(raw).split())
+    letters = sum(ch.isalpha() for ch in name)
+    if letters < 2 or len(name) > 60 or not all(ch.isalpha() or ch in " .'-" for ch in name):
+        return None
+    return name
+
+
+def _next_code(tx) -> str:
+    """BK + (highest existing number + 1). Starts at BK301 on an empty sheet."""
+    numbers = [int(m[1]) for row in tx.rows("appointments") if (m := re.fullmatch(r"BK(\d+)", str(row["code"])))]
+    return f"BK{max(numbers, default=300) + 1}"
+
+
+def book_appointment(args: dict, ctx: Context) -> dict:
+    name = _clean_name(args.get("patient_name", ""))
+    if not name:
+        return _result("invalid_request", message="I need the caller's first and last name, using letters only.")
+    doctor, problem = find_doctor(args.get("service", ""))
+    if not doctor:
+        return _result("invalid_request", message=problem)
+    day, clock, problem = _read_day_and_time(args.get("date", ""), args.get("time", ""), ctx.today)
+    if problem:
+        return _result("invalid_request", message=problem)
+
+    with sheets.transaction() as tx:
+        slot = _slot(tx, doctor["doctor_id"], day, clock)
+        if slot is None:
+            return _no_such_slot(doctor, day, clock)
+
+        # Idempotency: the model (or the network) may repeat a call. Same person, same slot
+        # means "you already did this", so answer with the same code and write nothing.
+        for row in tx.find_rows("appointments", doctor_id=doctor["doctor_id"], date=day.isoformat(), time=clock):
+            if row["status"] == "confirmed" and str(row["patient_name"]).casefold() == name.casefold():
+                return _result("success", already_booked=True, confirmation_code=row["code"],
+                               doctor_name=doctor["name"], date=day.isoformat(), time=clock)
+
+        if slot["status"] != "free":
+            return _slot_unavailable(tx, doctor, day, clock, ctx.today)
+
+        code = _next_code(tx)
+        tx.append_row("appointments", {
+            "code": code, "patient_name": name, "phone": ctx.caller, "doctor_id": doctor["doctor_id"],
+            "date": day.isoformat(), "time": clock, "status": "confirmed", "created_at": ctx.timestamp(),
+        })
+        tx.update_row("slots", "slot_id", slot["slot_id"], {"status": "booked"})
+    return _result("success", already_booked=False, confirmation_code=code,
+                   doctor_name=doctor["name"], date=day.isoformat(), time=clock)
+
+
+def _find_appointment(tx, raw_code):
+    """Returns (appointment, None) or (None, error_result)."""
+    code = normalise_code(raw_code)
+    if not code:
+        return None, _result("invalid_request", message="No confirmation code was given.")
+    appointment = tx.get_row("appointments", "code", code)
+    if not appointment:
+        return None, _result("not_found", message=f"There is no appointment with code {code}.")
+    if appointment["status"] == "cancelled":
+        return None, _result("already_cancelled", confirmation_code=code,
+                             message=f"Appointment {code} was already cancelled.")
+    return appointment, None
+
+
+def _set_slot(tx, doctor_id: str, day: str, clock: str, status: str) -> None:
+    rows = tx.find_rows("slots", doctor_id=doctor_id, date=day, time=clock)
+    if rows:  # if the slot row is missing the data has drifted; don't fail the caller over it
+        tx.update_row("slots", "slot_id", rows[0]["slot_id"], {"status": status})
+
+
+def reschedule_appointment(args: dict, ctx: Context) -> dict:
+    day, clock, problem = _read_day_and_time(args.get("new_date", ""), args.get("new_time", ""), ctx.today)
+    if problem:
+        return _result("invalid_request", message=problem)
+
+    with sheets.transaction() as tx:
+        appointment, error = _find_appointment(tx, args.get("confirmation_code", ""))
+        if error:
+            return error
+        doctor = tx.get_row("doctors", "doctor_id", appointment["doctor_id"]) or {"doctor_id": appointment["doctor_id"], "name": appointment["doctor_id"]}
+        fields = dict(confirmation_code=appointment["code"], doctor_name=doctor["name"],
+                      date=day.isoformat(), time=clock)
+        if (appointment["date"], appointment["time"]) == (day.isoformat(), clock):
+            return _result("success", already_at_that_time=True, **fields)  # a repeat: change nothing
+
+        slot = _slot(tx, doctor["doctor_id"], day, clock)
+        if slot is None:
+            return _no_such_slot(doctor, day, clock)
+        if slot["status"] != "free":
+            return _slot_unavailable(tx, doctor, day, clock, ctx.today)
+
+        _set_slot(tx, doctor["doctor_id"], appointment["date"], appointment["time"], "free")
+        tx.update_row("slots", "slot_id", slot["slot_id"], {"status": "booked"})
+        tx.update_row("appointments", "code", appointment["code"], {"date": day.isoformat(), "time": clock})
+    return _result("success", already_at_that_time=False, previous_date=appointment["date"],
+                   previous_time=appointment["time"], **fields)
+
+
+def cancel_appointment(args: dict, ctx: Context) -> dict:
+    with sheets.transaction() as tx:
+        appointment, error = _find_appointment(tx, args.get("confirmation_code", ""))
+        if error:
+            return error
+        doctor = tx.get_row("doctors", "doctor_id", appointment["doctor_id"]) or {}
+        tx.update_row("appointments", "code", appointment["code"], {"status": "cancelled"})
+        _set_slot(tx, appointment["doctor_id"], appointment["date"], appointment["time"], "free")
+    return _result("success", confirmation_code=appointment["code"], appointment_status="cancelled",
+                   doctor_name=doctor.get("name", appointment["doctor_id"]),
+                   date=appointment["date"], time=appointment["time"])
+
+
+HANDLERS = {
+    "check_availability": check_availability, "check_appointment": check_appointment,
+    "book_appointment": book_appointment, "reschedule_appointment": reschedule_appointment,
+    "cancel_appointment": cancel_appointment,
+}
+
+
+def run_tool(name: str, arguments: str, today: date | None = None, caller: str = "",
+             now: datetime | None = None) -> dict:
     """Run one tool call. `arguments` is the JSON string Deepgram sends. Never raises."""
     handler = HANDLERS.get(name)
     if handler is None:
@@ -265,7 +518,10 @@ def run_tool(name: str, arguments: str, today: date | None = None) -> dict:
     if not isinstance(args, dict):
         return _result("error", message="The tool arguments must be a JSON object.")
     try:
-        return handler(args, today or date.today())
+        return handler(args, Context(today or date.today(), caller, now))
+    except sheets.WorkbookLocked:
+        return _result("error", reason="workbook_locked",
+                       message="The schedule is locked right now, so nothing was changed. Please try again in a moment.")
     except sheets.DataError as error:
         return _result("error", message=f"The clinic schedule is not available right now. ({error})")
     except Exception as error:  # a bug in a handler must never crash the call

@@ -16,7 +16,8 @@ def test_settings_shape():
     assert s["audio"]["output"] == {"encoding": "linear16", "sample_rate": 24000, "container": "none"}
     assert s["agent"]["greeting"].startswith("Hello, thank you for calling Riverside Family Clinic.")
     names = [f["name"] for f in s["agent"]["think"]["functions"]]
-    assert names == ["check_availability", "check_appointment"]
+    assert names == ["check_availability", "check_appointment", "book_appointment",
+                     "reschedule_appointment", "cancel_appointment"]
     assert all("endpoint" not in f for f in s["agent"]["think"]["functions"])  # no endpoint = client-side
 
 
@@ -28,7 +29,7 @@ def test_prompt_choice_by_version_or_path(tmp_path):
     assert settings.resolve_prompt("v1").name == "prompt_v1.md"
     assert settings.resolve_prompt("2").name == "prompt_v2.md"
     assert settings.resolve_prompt(str(tmp_path / "x.md")) == tmp_path / "x.md"
-    assert settings.DEFAULT_PROMPT == "v2"
+    assert settings.DEFAULT_PROMPT == "v3"
 
 
 def test_v2_prompt_has_tool_rules_and_no_schedule_denial():
@@ -87,3 +88,19 @@ def test_overlong_prompt_is_rejected(tmp_path):
 
 def test_auth_header_uses_token_scheme():
     assert settings.auth_headers("abc") == {"Authorization": "Token abc"}
+
+
+def test_write_tools_are_deferred_and_read_tools_are_not():
+    functions = {f["name"]: f for f in settings.build_settings(today=TODAY)["agent"]["think"]["functions"]}
+    for name in ("book_appointment", "reschedule_appointment", "cancel_appointment"):
+        assert functions[name]["defer_until_eot"] is True
+    for name in ("check_availability", "check_appointment"):
+        assert "defer_until_eot" not in functions[name]
+
+
+def test_v3_prompt_has_the_confirmation_gate():
+    prompt = settings.load_prompt(settings.resolve_prompt("v3"), TODAY)
+    assert len(prompt) < 6000 and "{{" not in prompt
+    for phrase in ("Confirmation gate", "Is that correct?", "clear yes", "only after the tool returns success",
+                   "demonstration booking", "Tool rules"):
+        assert phrase in prompt

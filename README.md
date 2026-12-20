@@ -70,20 +70,28 @@ Put your key in `.env` first (see Setup), then pick a mode:
 | `python agent.py` | **Voice.** Speak into your microphone, Maya answers through your speaker. Press Ctrl+C to hang up. Wear headphones, otherwise Maya can hear herself. |
 | `python agent.py --text` | **Typing.** You type what the caller says, Maya's replies print as text. Type `/quit` to end. No audio hardware needed. |
 | `python agent.py --script scripts/first_call.txt` | **Replay.** Plays the caller lines from a file, one per line (blank lines and `#` comments are ignored). Works in Google Colab. |
-| `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v2). v1 has no schedule knowledge. Add `--no-tools` to compare Maya with and without tools. |
+| `--prompt v1` / `--prompt v2` / `--prompt path/to/file.md` | Choose the prompt (default v3). v1 knows no schedule, v2 can only read it, v3 can also book. Add `--no-tools` to compare Maya with and without tools. |
 | add `--verbose` | Also prints the type of every message from Deepgram, which is handy for learning the protocol. |
 
 On screen you will see `CALLER:` and `MAYA:` lines, plus short `[bracketed]` notes for events such as
 "settings applied" or "caller started speaking". Every call is also saved as one JSON line per
 event in `transcripts/` (this folder is not committed).
 
-### What Maya can do now (phase 2)
-Maya has two **read-only** tools backed by `data/clinic.xlsx`:
+### What Maya can do now (phase 3)
+Maya has five tools backed by `data/clinic.xlsx`. **Reads:**
 - `check_availability`: free times for a doctor on a day (up to five; she offers at most three).
 - `check_appointment`: look up an appointment by confirmation code, such as BK301.
 
-She still cannot book, change or cancel anything. In the terminal you will see `TOOL ->` (what Maya
-asked for) and `TOOL <-` (what the tool answered) lines. Try `python agent.py --script scripts/availability_call.txt`.
+**Writes** (she reads the details back and waits for a clear "yes" first):
+- `book_appointment`, `reschedule_appointment`, `cancel_appointment`. These change the workbook:
+  a new row in `appointments`, and the matching `slots` row flips between `free` and `booked`.
+  Confirmation codes continue the sequence (BK303, BK304 ...). Every booking is a **demonstration**.
+
+Run `python make_data.py --yes` any time to reset the workbook. Use `--caller 9000000003` to save a
+(fictional) phone number on bookings. **Close `clinic.xlsx` in Excel while a call is running**, or
+writes will fail with a "workbook is locked" message (Windows locks open files).
+ In the terminal you will see `TOOL ->` (what Maya
+asked for) and `TOOL <-` (what the tool answered) lines. Try `python agent.py --script scripts/availability_call.txt` or `scripts/booking_call.txt`.
 The schedule covers the next 14 days from the day you ran `make_data.py`; if Maya says the data is out
 of date, run `python make_data.py --yes`.
 

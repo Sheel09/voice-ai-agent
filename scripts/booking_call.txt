@@ -1,0 +1,10 @@
+# A full booking, then a cancel. Run it, then open data/clinic.xlsx to see the new row.
+# (Reset afterwards with: python make_data.py --yes)
+Hi, I'd like to book a check-up with Dr. Rao.
+My name is Priya Verma.
+Tuesday please.
+The first time you offered is fine.
+Yes, that is correct.
+Actually, please cancel that booking again.
+Yes, that is correct.
+No, that is all. Thank you!

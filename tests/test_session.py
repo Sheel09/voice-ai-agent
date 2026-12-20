@@ -323,3 +323,33 @@ def test_cancelled_function_call_gets_no_response(tmp_path, monkeypatch):
     responses = function_call_scenario(tmp_path, monkeypatch, [request("fc_6", "check_availability", "{}")],
                                        cancel_first=True)
     assert responses == []
+
+
+# ---------- write tools over the wire (phase 3) ----------
+
+def test_settings_on_the_wire_defer_the_write_tools(tmp_path):
+    server, _ = run_text_session(tmp_path, [])
+    functions = {f["name"]: f for f in server.received[0]["agent"]["think"]["functions"]}
+    assert len(functions) == 5
+    assert all(functions[n].get("defer_until_eot") for n in ("book_appointment", "reschedule_appointment", "cancel_appointment"))
+    assert not any(functions[n].get("defer_until_eot") for n in ("check_availability", "check_appointment"))
+
+
+def test_booking_over_the_wire_writes_the_workbook_and_replies_with_the_code(tmp_path, monkeypatch):
+    from kit import sheets
+    args = json.dumps({"patient_name": "Rohan Patel", "service": "children", "date": "2026-12-22", "time": "09:30"})
+    (response,) = function_call_scenario(tmp_path, monkeypatch, [request("fc_9", "book_appointment", args)])
+    result = json.loads(response["content"])
+    assert result["status"] == "success" and result["confirmation_code"] == "BK303"
+    assert sheets.get_row("appointments", "code", "BK303")["patient_name"] == "Rohan Patel"
+    assert sheets.get_row("appointments", "code", "BK303")["phone"] == ""  # no --caller given
+
+
+def test_the_same_request_arriving_twice_books_once(tmp_path, monkeypatch):
+    from kit import sheets
+    args = json.dumps({"patient_name": "Rohan Patel", "service": "children", "date": "2026-12-22", "time": "09:30"})
+    responses = function_call_scenario(tmp_path, monkeypatch, [request("fc_a", "book_appointment", args),
+                                                                request("fc_b", "book_appointment", args)])
+    codes = {json.loads(r["content"])["confirmation_code"] for r in responses}
+    assert len(responses) == 2 and codes == {"BK303"}
+    assert len(sheets.load_sheet("appointments")) == 3

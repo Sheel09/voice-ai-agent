@@ -11,12 +11,13 @@ import argparse
 import asyncio
 import sys
 import threading
+from functools import partial
 from pathlib import Path
 
 from kit.audio import AudioUnavailable, MicCapture, NullSpeaker, Speaker
 from kit.session import Session, SessionError, Transcript, explain_error
 from kit.settings import DEFAULT_PROMPT, build_settings, load_api_key, resolve_prompt
-from kit.tools import data_warning
+from kit.tools import data_warning, run_tool
 
 QUIT_WORDS = {"/quit", "quit", "exit"}
 
@@ -25,6 +26,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Riverside Family Clinic voice agent (a fictional demo).")
     parser.add_argument("--text", action="store_true", help="type the caller's lines; no microphone or speaker")
     parser.add_argument("--script", metavar="FILE", help="replay caller lines from a text file")
+    parser.add_argument("--caller", metavar="NUMBER", default="",
+                        help="the caller's (fictional) phone number; saved on bookings, e.g. 9000000003")
     parser.add_argument("--prompt", default=DEFAULT_PROMPT, metavar="V|FILE",
                         help="prompt to use: a version like v1 or v2, or a file path (default: %(default)s)")
     parser.add_argument("--no-tools", action="store_true", help="do not give Maya any tools (compare with phase 1)")
@@ -103,6 +106,7 @@ async def run(args: argparse.Namespace, api_key: str) -> None:
         speaker=NullSpeaker() if text_mode else Speaker(),
         mic=None if text_mode else MicCapture(),
         transcript=transcript, verbose=args.verbose,
+        tool_runner=partial(run_tool, caller=args.caller),
     )
     session.info(f"transcript: {transcript.path}")
     if warning := data_warning():
@@ -114,6 +118,8 @@ def main(argv=None) -> int:
     args = parse_args(argv)
     # Some Windows consoles cannot print every character; show "?" instead of crashing.
     sys.stdout.reconfigure(errors="replace")
+
+    args.caller = "".join(ch for ch in args.caller if ch.isdigit())  # keep digits only
 
     api_key = load_api_key()
     if not api_key:

@@ -31,8 +31,12 @@ def availability(doctor, day):
 
 def test_definitions_use_the_agreed_format():
     for tool in tools.TOOLS:
-        assert list(tool) == ["name", "description", "parameters", "initial_agent_filler",
-                              "agent_filler_max_count", "agent_filler_interval_ms"]
+        keys = ["name", "description", "parameters", "initial_agent_filler",
+                "agent_filler_max_count", "agent_filler_interval_ms"]
+        if tool["name"] in ("book_appointment", "reschedule_appointment", "cancel_appointment"):
+            keys.insert(3, "defer_until_eot")  # irreversible writes wait for end of turn
+            assert tool["defer_until_eot"] is True
+        assert list(tool) == keys
         assert tool["description"].startswith("Call this to ")
         assert tool["parameters"]["type"] == "object"
         assert set(tool["parameters"]["required"]) <= set(tool["parameters"]["properties"])
