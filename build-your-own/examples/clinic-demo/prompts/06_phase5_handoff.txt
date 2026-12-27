@@ -1,0 +1,29 @@
+PHASE 5: a simulated human handoff.
+
+Create or extend:
+- make_data.py and kit/sheets.py: add the "handoffs" sheet with columns: call_id, caller_id, reason, summary, created_at.
+- kit/tools.py: the tool transfer_to_human(reason, summary), "defer_until_eot": true.
+  - reason is one of: caller_requested, out_of_scope, frustrated_caller, repeated_failure, tool_error, medical_concern, verification_failed. Describe each in the parameter description.
+  - summary is one short sentence for the person: what the caller needs. No phone numbers.
+  - It builds a handoff packet: call id, caller id (or "unknown"), reason, summary, the last six conversation turns, and the tools called so far with any errors. Replace phone numbers in free text with [number removed].
+  - It prints a block that starts with "HANDOFF (simulated): no call is transferred and nothing is sent to anyone", saves one row to handoffs (if saving fails the packet is still printed and the tool says saved: false), and returns status success.
+- kit/session.py: after the agent has said goodbye following a successful handoff, end the call cleanly. The handoff must still work when every other tool fails (--chaos modes).
+- prompts/prompt_v5.md: prompt v4 plus an "Escalation" section (below).
+- docs/handoff.md: what the kit does (print, write a row, end the call) and what a real deployment would add (telephony or contact-centre transfer, delivering the packet to the person's screen, queueing and routing, working hours, failure handling, consent and privacy). State that nothing is sent anywhere.
+- tests/test_handoff.py.
+
+Escalation section for prompt v5
+Hand the caller over with transfer_to_human when:
+- The caller asks for a person
+- The request is about billing, test results, prescriptions, records or a complaint
+- There is a medical concern
+- the same step has failed twice, or a tool has given an error twice
+- the caller sounds frustrated
+Also hand over for anything out of scope:
+- Medical advice, diagnoses, medicines or doses
+- Billing, test results, prescriptions, medical records or complaints
+Before the handoff the agent says: "I'll connect you with our team now." Then it calls the tool with the closest reason and a one-sentence summary. After the tool returns it says: "In a real deployment, this is where your call would be handed over." Then goodbye in one short sentence, and nothing else.
+
+Design rule to put in the handout: hand over WITH context. The person should never have to ask the caller to start again.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

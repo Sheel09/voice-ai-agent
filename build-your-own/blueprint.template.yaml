@@ -1,0 +1,118 @@
+# BLUEPRINT FORM. Replace every <<fill me>> with your own text, then run:
+#   python make_prompts.py my_blueprint.yaml
+# Keep it short and concrete: the prompts are only as good as these answers.
+# Finished examples to copy from: blueprint.clinic.yaml and blueprint.helpdesk.yaml.
+
+project:
+  slug: "<<short-folder-name, e.g. my-agent-demo>>"
+  workbook: "data/<<file>>.xlsx"
+
+business:
+  name: "<<fictional organisation name>>"
+  domain: "<<one phrase, e.g. clinic appointment booking>>"
+  record_noun: "<<what the agent creates: appointment / ticket / order / booking>>"
+  code_prefix: "<<2-3 capital letters for confirmation codes, e.g. BK>>"
+  facts:                         # the ONLY facts the agent may state without a tool
+    - "<<fact 1: opening hours, location, prices...>>"
+    - "<<fact 2>>"
+  out_of_scope:                  # what the agent must refuse or hand over
+    - "<<topic the agent must not handle>>"
+
+agent:
+  name: "<<assistant first name>>"
+  persona: "<<tone in one sentence>>"
+  greeting: "<<first sentence the caller hears>>"
+  greeting_returning: "<<same, for a known caller; keep {name} in the text>>"
+  safety_rules:                  # optional; delete the lines if none
+    - "<<rule such as 'never give medical advice'>>"
+
+problem:
+  statement: "<<the business problem in one sentence>>"
+  target_users: "<<who calls and why>>"
+
+# 2 or 3 requirements. Each needs a user flow, acceptance cases and negative cases.
+requirements:
+  - id: R1
+    title: "<<requirement title>>"
+    intent: "<<one word: book / create / lookup / cancel / info>>"
+    flow:
+      - "<<step 1 of the caller journey>>"
+      - "<<step 2>>"
+    acceptance:
+      - "<<what must be true when it works, ideally checkable in a sheet>>"
+    negative:
+      - "<<what must NOT happen, for example no row written when X>>"
+    tools: ["<<tool_name>>"]
+  - id: R2
+    title: "<<requirement title>>"
+    intent: "<<one word>>"
+    flow:
+      - "<<step 1>>"
+      - "<<step 2>>"
+    acceptance:
+      - "<<...>>"
+    negative:
+      - "<<...>>"
+    tools: ["<<tool_name>>"]
+
+# Reference sheets hold data the agent reads. EXACTLY ONE sheet has role: target (it receives new data).
+# The sheets customers, calls and handoffs are added for you.
+sheets:
+  - name: "<<reference_sheet>>"
+    role: reference
+    columns: ["<<col1>>", "<<col2>>"]
+    seed: "<<what fictional rows to generate>>"
+  - name: "<<target_sheet>>"
+    role: target
+    columns: ["<<code>>", "<<col2>>", "<<status>>", "<<created_at>>"]
+    seed: "<<what fictional rows to seed>>"
+
+demo_edge_case: "<<one deterministic case you can always show live>>"
+
+tools:
+  - name: "<<read_tool_name>>"
+    kind: read
+    sheet: "<<reference_sheet>>"
+    purpose: "<<what it does>>"
+    when_to_call: "<<trigger, e.g. before offering any option>>"
+    params:
+      - {name: "<<param>>", type: string, required: true, description: "<<what the agent should pass>>"}
+    statuses:                    # success is required
+      success: "<<what it returns>>"
+      not_found: "<<when nothing matches>>"
+    rules:
+      - "<<rule>>"
+  - name: "<<write_tool_name>>"
+    kind: write
+    sheet: "<<target_sheet>>"
+    also_updates: []             # other sheets changed by the same write
+    purpose: "<<what it does>>"
+    when_to_call: Only after the caller has clearly said yes to the read-back
+    params:
+      - {name: "<<param>>", type: string, required: true, description: "<<...>>"}
+    statuses:
+      success: "<<what it returns, including the confirmation code>>"
+      invalid_request: "<<when input is wrong>>"
+      error: workbook locked or other failure
+    idempotency: "<<what counts as the same request, so a retry adds no second row>>"
+
+business_rules:
+  - "<<rule the tools must enforce>>"
+
+edge_cases:                      # domain-specific; generic ones are added for you
+  - {what: "<<what goes wrong>>", hears: "<<what the caller hears>>", where: "<<prompt / tool / client>>", trigger: "<<how to trigger it in the demo>>"}
+
+escalation:
+  triggers:
+    - The caller asks for a person
+    - "<<domain trigger, e.g. out-of-scope request>>"
+  extra_reasons: []              # extra handoff reason codes, snake_case
+
+memory:
+  caller_key: "<<what identifies a caller: phone number / employee ID / email>>"
+  caller_key_example: "<<fictional example>>"
+  normalise: "<<e.g. digits only, last ten digits>>"
+  remember: [name, one-sentence summary of the last call]
+  fields: []                     # extra remembered fields, e.g. [preferred_doctor]
+  never_store: ["<<sensitive things never to store>>"]
+  fallback_summary_example: "<<e.g. Created ticket TKT104 for a network problem>>"

@@ -1,0 +1,29 @@
+PHASE 0: scaffold, workbook and self-test. No Deepgram connection beyond a handshake check.
+
+Create:
+- .env.example (DEEPGRAM_API_KEY=), .gitignore (.env, .venv, __pycache__, .pytest_cache, transcripts/* except .gitkeep, the generated workbook), requirements.txt, pytest.ini, data/.gitkeep, transcripts/.gitkeep, prompts/.gitkeep
+- kit/settings.py: read the key from .env (never print it), Deepgram URL and auth header, model names with .env overrides (defaults nova-3, a small OpenAI model, aura-2-thalia-en), friendly date helper
+- make_data.py: builds data/clinic.xlsx. Python 3.10+, openpyxl, bold header row, sensible column widths. Deterministic: running it twice on the same day gives the same file. Dates are relative to today so the demo never goes stale. `--yes` overwrites without asking; without it, ask first if the file holds extra call data.
+- kit/selftest.py: one line per check, PASS / WARN / FAIL, and a "-> Fix:" line under every FAIL. Checks: Python version, installed packages, key set (never print it), workbook exists and has the right sheets, audio devices (WARN only if missing: text mode still works; on Linux mention libportaudio2), and a real connection to Deepgram (open the socket, wait for Welcome, close).
+- tests/test_make_data.py
+- README.md: plain-language setup for macOS/Linux and Windows PowerShell, the PortAudio note, how to run the self-test.
+
+The workbook (create exactly these sheets now; later phases add handoffs, customers and calls):
+
+| Sheet | Role | Columns | Fictional seed data |
+|---|---|---|---|
+| doctors | reference | doctor_id, name, specialty | Three fictional doctors: doc_rao (General Medicine), doc_mehta (Paediatrics), doc_iyer (Dermatology). |
+| slots | reference | slot_id, doctor_id, date, time, status | Half-hour slots 09:00 to 16:30 for each doctor for the next 14 days, skipping Sundays. A fixed pattern books about one slot in four. Dr. Rao's 10:00 is always booked. |
+| appointments | target | code, patient_name, phone, doctor_id, date, time, status, created_at | Two fictional confirmed appointments, BK301 and BK302, on slots marked booked. |
+
+The "target" sheet (appointments) receives new appointment rows. Its columns are: code, patient_name, phone, doctor_id, date, time, status, created_at. Seed it with a few fictional rows whose codes continue a sequence like BK301, BK302. Every row is fictional.
+
+One case must be reproducible live in every demo: Dr. Rao's 10:00 slot is always taken, so asking for it must give alternatives and write nothing.. Make make_data.py seed the data so that case is always true, and add a test that proves it.
+
+Business rules the data and later tools must respect:
+- The clinic is closed on Sundays. Appointments run on the half hour from 09:00 to 16:30.
+- Bookings are from tomorrow up to 14 days ahead. Past dates are rejected.
+- A slot can hold one appointment. A confirmed code is never reused.
+- Tool results never contain phone numbers.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

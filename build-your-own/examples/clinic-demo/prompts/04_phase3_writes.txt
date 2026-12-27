@@ -1,0 +1,71 @@
+PHASE 3: write tools. The agent can now change the workbook, carefully.
+
+Create or extend:
+- kit/sheets.py: atomic writes. Write to a temporary copy in the same folder, then os.replace over the original, so a crash never half-writes a row. If the workbook is locked (open in Excel on Windows), raise a clear WorkbookLocked error, and the tool returns status error with reason workbook_locked. Several sheets changed by one tool are saved in ONE atomic write.
+- kit/tools.py: the write tools below, with "defer_until_eot": true on each (their effect cannot be undone). New confirmation codes continue the sequence (BK303, BK304 ...), never reusing one.
+- prompts/prompt_v3.md: prompt v2 plus a "Confirmation gate" section (below).
+- tests for every status of every write tool, for idempotency, for "invalid input writes nothing", for atomicity (simulate a failure mid-write and check the file is unchanged), and a session test that follows a full confirmed write.
+
+The write tools:
+
+### book_appointment  (write, sheet: appointments)
+Purpose: Book one appointment and flip its slot to booked.
+When the agent calls it: Only after the caller has clearly said yes to the read-back of name, doctor, day and time.
+Parameters:
+- patient_name (string, required): The caller's first and last name as they said it.
+- service (string, required): The doctor's name or kind of care.
+- date (string, required): The day as YYYY-MM-DD.
+- time (string, required): 24-hour HH:MM, exactly as check_availability returned it.
+Result status values (every result is JSON with a `status` field):
+- success: The new confirmation code, doctor, day and time.
+- slot_unavailable: The slot is taken, with up to three alternatives.
+- invalid_request: Missing name, unknown doctor, Sunday, past date or off-grid time.
+- error: Workbook locked or another failure. Nothing was changed.
+Also updates in the same atomic write: slots
+Idempotency: The same name, doctor, date and time again returns the existing code and adds no second row.
+
+### reschedule_appointment  (write, sheet: appointments)
+Purpose: Move an existing appointment to a new free slot; the old slot becomes free.
+When the agent calls it: Only after the caller gave the code, heard the old and new time read back, and clearly said yes.
+Parameters:
+- confirmation_code (string, required): The code of the appointment to move.
+- new_date (string, required): The new day as YYYY-MM-DD.
+- new_time (string, required): The new time as HH:MM.
+Result status values (every result is JSON with a `status` field):
+- success: The same code with its new day and time.
+- not_found: No appointment has that code.
+- slot_unavailable: The new slot is taken, with alternatives.
+- error: Workbook locked or another failure. Nothing was changed.
+Also updates in the same atomic write: slots
+Idempotency: Moving to the time it already has changes nothing and reports success.
+
+### cancel_appointment  (write, sheet: appointments)
+Purpose: Cancel an appointment and free its slot.
+When the agent calls it: Only after the caller gave the code, heard which appointment will be cancelled, and clearly said yes.
+Parameters:
+- confirmation_code (string, required): The code of the appointment to cancel.
+Result status values (every result is JSON with a `status` field):
+- success: The appointment is cancelled.
+- not_found: No appointment has that code.
+- already_cancelled: It was cancelled before; nothing changed.
+- error: Workbook locked or another failure. Nothing was changed.
+Also updates in the same atomic write: slots
+Idempotency: Cancelling twice reports already_cancelled and changes nothing.
+
+Business rules the tools must enforce (reject with invalid_request and write nothing):
+- The clinic is closed on Sundays. Appointments run on the half hour from 09:00 to 16:30.
+- Bookings are from tomorrow up to 14 days ahead. Past dates are rejected.
+- A slot can hold one appointment. A confirmed code is never reused.
+- Tool results never contain phone numbers.
+
+Prompt v3 confirmation gate (a "Confirmation gate" section)
+- Before any write, read back every detail aloud, then ask "Is that correct?" and stop.
+- Call a write tool only after a clear yes. A maybe, a correction or silence is not a yes: fix the detail and read it back again.
+- Say it is done only after the tool returns status success. Never before.
+- After a success, read the confirmation code from the result one character at a time, and say once that it is a demonstration.
+- If the result says the request was already done, say so and repeat the code. Never call a write tool twice for one request.
+- After any success, ask if there is anything else.
+
+The live demo edge case, which must always work: Dr. Rao's 10:00 slot is always taken, so asking for it must give alternatives and write nothing.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

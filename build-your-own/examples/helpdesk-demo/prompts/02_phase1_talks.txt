@@ -1,0 +1,33 @@
+PHASE 1: a voice agent that only talks. No tools yet.
+
+Create or extend:
+- kit/session.py: open the WebSocket, send Settings, run the receive loop, send KeepAlive when no audio is flowing, print a one-line trace for key events (the greeting, CALLER:/Sam: text, "[bracketed]" notes such as settings applied or caller started speaking), and write every event as one JSON line to transcripts/. With --verbose also print the type of every server message.
+- kit/audio.py: microphone capture and speaker playback with sounddevice (linear16, 24000 Hz). On UserStartedSpeaking flush the playback buffer (barge-in).
+- agent.py: modes voice (default), --text (you type the caller's lines, sent with InjectUserMessage), --script FILE (one caller line per line; blank lines and # comments ignored). Also --prompt vN or a file path, --verbose. Ctrl+C hangs up cleanly. Give a plain-English message for Deepgram errors and dropped connections, and exit with code 1.
+- prompts/prompt_v1.md with {{TODAY}} filled in at load time (error if any other {{...}} is left, and if the prompt is over 25,000 characters). Sections: role (an AI assistant, says so if asked), organisation context, objective, voice style, boundaries, demo honesty, closing.
+- scripts/first_call.txt
+- tests/fake_deepgram.py: a local WebSocket server that speaks the protocol (Welcome, SettingsApplied, ConversationText, agent audio, and scripted function calls for later phases). tests/test_session.py and tests/test_settings.py use it.
+
+The agent's identity
+- Name: Sam. Tone: A patient, practical support agent who keeps things short and clear.
+- Greeting (exactly): Hello, this is Sam at the Northwind IT Helpdesk. What seems to be the problem?
+- Organisation facts. These are the ONLY facts the agent may state without a tool:
+- Northwind IT Helpdesk supports employees of the fictional company Northwind Traders.
+- The helpdesk line is staffed Monday to Friday, eight AM to six PM.
+- Priorities: low, normal and high. High means a person cannot work at all.
+- Supported services: email, vpn, wifi, printer and laptop.
+- Out of scope. The agent must refuse politely or (from phase 5) hand over:
+- Password resets and security incidents (hand over to a person)
+- Buying new equipment or software
+- Extra safety rules:
+- Never ask for or repeat a password.
+- If the caller thinks their account was hacked, hand over to a person right away.
+
+Prompt v1 rules
+- Voice style: one or two short sentences at a time, one question at a time, no lists, symbols or emoji, say numbers and times in words.
+- The agent has NO access to records or schedules yet. If asked to look something up or create a ticket, it says plainly that it cannot do that yet. It never invents data.
+- It says this is a demonstration and nothing is real.
+
+Do not add any tools in this phase.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

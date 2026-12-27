@@ -1,0 +1,52 @@
+PHASE 3: write tools. The agent can now change the workbook, carefully.
+
+Create or extend:
+- kit/sheets.py: atomic writes. Write to a temporary copy in the same folder, then os.replace over the original, so a crash never half-writes a row. If the workbook is locked (open in Excel on Windows), raise a clear WorkbookLocked error, and the tool returns status error with reason workbook_locked. Several sheets changed by one tool are saved in ONE atomic write.
+- kit/tools.py: the write tools below, with "defer_until_eot": true on each (their effect cannot be undone). New confirmation codes continue the sequence (TKT303, TKT304 ...), never reusing one.
+- prompts/prompt_v3.md: prompt v2 plus a "Confirmation gate" section (below).
+- tests for every status of every write tool, for idempotency, for "invalid input writes nothing", for atomicity (simulate a failure mid-write and check the file is unchanged), and a session test that follows a full confirmed write.
+
+The write tools:
+
+### create_ticket  (write, sheet: tickets)
+Purpose: Create one ticket in status open.
+When the agent calls it: Only after the caller has clearly said yes to the read-back of name, service, description and priority.
+Parameters:
+- employee_name (string, required): The caller's first and last name.
+- service (string, required): One of email, vpn, wifi, printer, laptop.
+- description (string, required): One sentence describing the problem. No passwords.
+- priority (string, required): low, normal or high.
+Result status values (every result is JSON with a `status` field):
+- success: The new ticket code and its priority.
+- invalid_request: Unknown service, missing name or description, or a priority that is not low, normal or high.
+- error: Workbook locked or another failure. Nothing was changed.
+Idempotency: The same name, service and description again returns the existing ticket code and adds no second row.
+
+### close_ticket  (write, sheet: tickets)
+Purpose: Set one open ticket to closed.
+When the agent calls it: Only after the caller gave the code, said the problem is fixed, heard the read-back and clearly said yes.
+Parameters:
+- ticket_code (string, required): The ticket code to close.
+Result status values (every result is JSON with a `status` field):
+- success: The ticket is closed.
+- not_found: No ticket has that code.
+- already_closed: It was closed before; nothing changed.
+- error: Workbook locked or another failure. Nothing was changed.
+Idempotency: Closing a closed ticket reports already_closed and changes nothing.
+
+Business rules the tools must enforce (reject with invalid_request and write nothing):
+- Only the five supported services can have tickets.
+- Priority is low, normal or high. Anything else is rejected.
+- A ticket code is never reused. Tool results never contain passwords.
+
+Prompt v3 confirmation gate (a "Confirmation gate" section)
+- Before any write, read back every detail aloud, then ask "Is that correct?" and stop.
+- Call a write tool only after a clear yes. A maybe, a correction or silence is not a yes: fix the detail and read it back again.
+- Say it is done only after the tool returns status success. Never before.
+- After a success, read the confirmation code from the result one character at a time, and say once that it is a demonstration.
+- If the result says the request was already done, say so and repeat the code. Never call a write tool twice for one request.
+- After any success, ask if there is anything else.
+
+The live demo edge case, which must always work: The vpn service is always degraded, so reporting a vpn problem must mention the known issue before creating a ticket.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

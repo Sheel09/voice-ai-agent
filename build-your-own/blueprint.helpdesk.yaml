@@ -1,0 +1,160 @@
+# Finished example: a second domain, to show the same method works elsewhere (an IT helpdesk taking tickets).
+project:
+  slug: "helpdesk-demo"
+  workbook: "data/helpdesk.xlsx"
+
+business:
+  name: "Northwind IT Helpdesk"
+  domain: "IT helpdesk ticket intake"
+  record_noun: "ticket"
+  code_prefix: "TKT"
+  facts:
+    - "Northwind IT Helpdesk supports employees of the fictional company Northwind Traders."
+    - "The helpdesk line is staffed Monday to Friday, eight AM to six PM."
+    - "Priorities: low, normal and high. High means a person cannot work at all."
+    - "Supported services: email, vpn, wifi, printer and laptop."
+  out_of_scope:
+    - "Password resets and security incidents (hand over to a person)"
+    - "Buying new equipment or software"
+
+agent:
+  name: "Sam"
+  persona: "A patient, practical support agent who keeps things short and clear."
+  greeting: "Hello, this is Sam at the Northwind IT Helpdesk. What seems to be the problem?"
+  greeting_returning: "Hello {name}, welcome back to the Northwind IT Helpdesk. This is Sam. What can I help with today?"
+  safety_rules:
+    - "Never ask for or repeat a password."
+    - "If the caller thinks their account was hacked, hand over to a person right away."
+
+problem:
+  statement: "Employees phone the helpdesk about common problems, and agents spend most of the day on simple status checks and ticket entry."
+  target_users: "Employees who report a problem, check a service, or ask about an existing ticket."
+
+requirements:
+  - id: R1
+    title: "Check whether a service is down"
+    intent: lookup
+    flow:
+      - "Caller names a service that is not working."
+      - "Agent checks the service status and says what is known."
+    acceptance:
+      - "A service with a known issue is reported with its status and the known issue, and nothing is written."
+    negative:
+      - "An unknown service is reported as unknown, with nothing invented."
+    tools: [check_service_status]
+  - id: R2
+    title: "Open a ticket"
+    intent: create
+    flow:
+      - "Caller describes the problem and gives their name."
+      - "Agent agrees the service, a one-sentence description and a priority."
+      - "Agent reads it back and waits for a clear yes."
+      - "Agent creates the ticket and reads out the ticket number."
+    acceptance:
+      - "A confirmed ticket adds exactly one row to tickets with status open."
+    negative:
+      - "Without a clear yes no ticket is created, and a repeated request does not create a second ticket."
+    tools: [check_service_status, create_ticket]
+  - id: R3
+    title: "Check or close a ticket"
+    intent: close
+    flow:
+      - "Caller gives a ticket number."
+      - "Agent reads its status."
+      - "If the caller says it is fixed, agent reads back that it will be closed and waits for a clear yes."
+    acceptance:
+      - "Closing an open ticket with a clear yes sets its status to closed."
+    negative:
+      - "A wrong ticket number changes nothing."
+    tools: [check_ticket, close_ticket]
+
+sheets:
+  - name: services
+    role: reference
+    columns: [service_id, name, status, known_issue]
+    seed: "Five fictional services: email, vpn, wifi, printer, laptop. vpn is degraded with the known issue 'slow connections from home networks'; the others are operational."
+  - name: tickets
+    role: target
+    columns: [code, employee_name, service_id, description, priority, status, created_at]
+    seed: "Two fictional tickets, TKT301 (printer, open) and TKT302 (email, closed)."
+
+demo_edge_case: "The vpn service is always degraded, so reporting a vpn problem must mention the known issue before creating a ticket."
+
+tools:
+  - name: check_service_status
+    kind: read
+    sheet: services
+    purpose: "Report the status and known issue of one service."
+    when_to_call: "Whenever the caller names a service or before opening a ticket about it."
+    params:
+      - {name: service, type: string, required: true, description: "The service name: email, vpn, wifi, printer or laptop."}
+    statuses:
+      success: "The service name, status (operational or degraded) and any known issue."
+      not_found: "No supported service has that name."
+  - name: check_ticket
+    kind: read
+    sheet: tickets
+    purpose: "Look up one ticket by its code."
+    when_to_call: "Whenever the caller gives a ticket number."
+    params:
+      - {name: ticket_code, type: string, required: true, description: "The ticket code such as TKT301, spoken letters allowed."}
+    statuses:
+      success: "Service, description, priority and status. Never the employee's name."
+      not_found: "No ticket has that code."
+  - name: create_ticket
+    kind: write
+    sheet: tickets
+    also_updates: []
+    purpose: "Create one ticket in status open."
+    when_to_call: "Only after the caller has clearly said yes to the read-back of name, service, description and priority."
+    params:
+      - {name: employee_name, type: string, required: true, description: "The caller's first and last name."}
+      - {name: service, type: string, required: true, description: "One of email, vpn, wifi, printer, laptop."}
+      - {name: description, type: string, required: true, description: "One sentence describing the problem. No passwords."}
+      - {name: priority, type: string, required: true, description: "low, normal or high."}
+    statuses:
+      success: "The new ticket code and its priority."
+      invalid_request: "Unknown service, missing name or description, or a priority that is not low, normal or high."
+      error: "Workbook locked or another failure. Nothing was changed."
+    idempotency: "The same name, service and description again returns the existing ticket code and adds no second row."
+  - name: close_ticket
+    kind: write
+    sheet: tickets
+    also_updates: []
+    purpose: "Set one open ticket to closed."
+    when_to_call: "Only after the caller gave the code, said the problem is fixed, heard the read-back and clearly said yes."
+    params:
+      - {name: ticket_code, type: string, required: true, description: "The ticket code to close."}
+    statuses:
+      success: "The ticket is closed."
+      not_found: "No ticket has that code."
+      already_closed: "It was closed before; nothing changed."
+      error: "Workbook locked or another failure. Nothing was changed."
+    idempotency: "Closing a closed ticket reports already_closed and changes nothing."
+
+business_rules:
+  - "Only the five supported services can have tickets."
+  - "Priority is low, normal or high. Anything else is rejected."
+  - "A ticket code is never reused. Tool results never contain passwords."
+
+edge_cases:
+  - {what: "The service has a known issue", hears: "We already know about slow vpn connections from home networks. Shall I still open a ticket?", where: "Tool plus prompt", trigger: "My vpn is slow"}
+  - {what: "Unknown service", hears: "I can only help with email, vpn, wifi, printer and laptop.", where: "Tool (not_found) plus prompt", trigger: "My coffee machine is broken"}
+  - {what: "Unknown ticket number", hears: "I can't find that ticket. Could you read it again slowly?", where: "Tool (not_found)", trigger: "Check ticket TKT999"}
+  - {what: "Caller starts to say a password", hears: "Please don't tell me your password. I don't need it.", where: "Prompt", trigger: "My password is hunter2 and it doesn't work"}
+  - {what: "Suspected hacked account", hears: "I'll connect you with a person right away.", where: "Prompt (escalation)", trigger: "I think someone hacked my account"}
+
+escalation:
+  triggers:
+    - "The caller asks for a person"
+    - "A password reset or a suspected security incident"
+  extra_reasons: [security_incident]
+
+memory:
+  caller_key: "the employee ID"
+  caller_key_example: "E4021"
+  normalise: "uppercase, no spaces"
+  remember: [name, one-sentence summary of the last call]
+  fields: []
+  never_store: ["passwords", "anything about a security incident beyond 'handed to a person'"]
+  fallback_summary_example: "Created ticket TKT104 for a network problem"

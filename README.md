@@ -1,5 +1,7 @@
 # Riverside Family Clinic: Voice AI Agent Starter Kit
 
+> **Want to build your own voice agent for a different use case?** See [`build-your-own/`](build-your-own/README.md): describe your problem in one blueprint file and generate the phase-by-phase prompts for Claude Code. This clinic agent is the worked example. Each build phase is also a branch: `phase-0` ... `phase-7`.
+
 A voice receptionist ("Maya") for a **fictional** clinic, built on the Deepgram Voice Agent API.
 You talk into your microphone, and Maya talks back. Everything is a **simulation**: all people,
 doctors, phone numbers and appointments are made up, and no real booking ever happens.

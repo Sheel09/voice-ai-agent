@@ -1,0 +1,48 @@
+PHASE 2: read-only tools. The agent can look things up but cannot change anything.
+
+Create or extend:
+- kit/sheets.py: load a sheet as a list of dicts from data/clinic.xlsx. Clear error if the file is missing ("run python make_data.py").
+- kit/tools.py: tool definitions (in the format from the master prompt) and run_tool(name, arguments_json). Every result is a JSON object with a "status" field (and "reason" when it is not success). Malformed arguments return status invalid_request, never a crash. Never put sensitive fields (such as phone numbers) in a tool result.
+- kit/session.py: handle FunctionCallRequest, run the tool, answer with FunctionCallResponse, print "TOOL -> name(args)" and "TOOL <- result", and record both in the transcript. Add --no-tools to leave the functions out of Settings.
+- prompts/prompt_v2.md: prompt v1 plus the tool rules below.
+- scripts for a sample call that uses a tool, and tests: one for every status of every tool, plus a session test with the fake server issuing a FunctionCallRequest.
+
+The read tools:
+
+### check_availability  (read, sheet: slots)
+Purpose: List free slots for one doctor on one day.
+When the agent calls it: Before offering any time, and whenever the caller asks what is free.
+Parameters:
+- doctor_or_service (string, required): The doctor's name or kind of care, such as Dr. Rao, children or skin.
+- date (string, required): The day as YYYY-MM-DD.
+Result status values (every result is JSON with a `status` field):
+- success: Up to five free times as HH:MM for that doctor and day.
+- invalid_request: Unknown doctor, unreadable date, a Sunday, a past date, or a date more than 14 days ahead.
+- no_availability: Nothing is free that day, with the next date that has free times.
+Rules:
+- The agent offers at most three of the returned times.
+
+### check_appointment  (read, sheet: appointments)
+Purpose: Look up one appointment by confirmation code.
+When the agent calls it: Whenever the caller gives a confirmation code.
+Parameters:
+- confirmation_code (string, required): The code, such as BK301, spoken letters allowed (B K three zero one).
+Result status values (every result is JSON with a `status` field):
+- success: Doctor name, day, time and status. Never the phone number.
+- not_found: No appointment has that code.
+
+Business rules every tool must enforce (a tool rejects bad input with invalid_request and a plain reason; the prompt is not the safety net):
+- The clinic is closed on Sundays. Appointments run on the half hour from 09:00 to 16:30.
+- Bookings are from tomorrow up to 14 days ahead. Past dates are rejected.
+- A slot can hold one appointment. A confirmed code is never reused.
+- Tool results never contain phone numbers.
+
+Prompt v2 tool rules (put them in a "Tool rules" section)
+- Before stating anything that lives in the workbook, call the matching tool. Never guess or invent data.
+- Offer at most three options from a result, and never one the tool did not return.
+- Speak codes one character at a time, for example the letters and digits of BK301.
+- If a result is invalid_request or not_found, explain in plain words and ask for a different value. If a tool fails, apologise briefly.
+- Never mention tools, functions or databases. "Let me check" is fine.
+- Read tools only: the agent still cannot create or change a appointment, and says so.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

@@ -1,0 +1,43 @@
+PHASE 2: read-only tools. The agent can look things up but cannot change anything.
+
+Create or extend:
+- kit/sheets.py: load a sheet as a list of dicts from data/helpdesk.xlsx. Clear error if the file is missing ("run python make_data.py").
+- kit/tools.py: tool definitions (in the format from the master prompt) and run_tool(name, arguments_json). Every result is a JSON object with a "status" field (and "reason" when it is not success). Malformed arguments return status invalid_request, never a crash. Never put sensitive fields (such as phone numbers) in a tool result.
+- kit/session.py: handle FunctionCallRequest, run the tool, answer with FunctionCallResponse, print "TOOL -> name(args)" and "TOOL <- result", and record both in the transcript. Add --no-tools to leave the functions out of Settings.
+- prompts/prompt_v2.md: prompt v1 plus the tool rules below.
+- scripts for a sample call that uses a tool, and tests: one for every status of every tool, plus a session test with the fake server issuing a FunctionCallRequest.
+
+The read tools:
+
+### check_service_status  (read, sheet: services)
+Purpose: Report the status and known issue of one service.
+When the agent calls it: Whenever the caller names a service or before opening a ticket about it.
+Parameters:
+- service (string, required): The service name: email, vpn, wifi, printer or laptop.
+Result status values (every result is JSON with a `status` field):
+- success: The service name, status (operational or degraded) and any known issue.
+- not_found: No supported service has that name.
+
+### check_ticket  (read, sheet: tickets)
+Purpose: Look up one ticket by its code.
+When the agent calls it: Whenever the caller gives a ticket number.
+Parameters:
+- ticket_code (string, required): The ticket code such as TKT301, spoken letters allowed.
+Result status values (every result is JSON with a `status` field):
+- success: Service, description, priority and status. Never the employee's name.
+- not_found: No ticket has that code.
+
+Business rules every tool must enforce (a tool rejects bad input with invalid_request and a plain reason; the prompt is not the safety net):
+- Only the five supported services can have tickets.
+- Priority is low, normal or high. Anything else is rejected.
+- A ticket code is never reused. Tool results never contain passwords.
+
+Prompt v2 tool rules (put them in a "Tool rules" section)
+- Before stating anything that lives in the workbook, call the matching tool. Never guess or invent data.
+- Offer at most three options from a result, and never one the tool did not return.
+- Speak codes one character at a time, for example the letters and digits of TKT301.
+- If a result is invalid_request or not_found, explain in plain words and ask for a different value. If a tool fails, apologise briefly.
+- Never mention tools, functions or databases. "Let me check" is fine.
+- Read tools only: the agent still cannot create or change a ticket, and says so.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

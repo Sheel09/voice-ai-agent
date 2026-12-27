@@ -1,0 +1,27 @@
+PHASE 0: scaffold, workbook and self-test. No Deepgram connection beyond a handshake check.
+
+Create:
+- .env.example (DEEPGRAM_API_KEY=), .gitignore (.env, .venv, __pycache__, .pytest_cache, transcripts/* except .gitkeep, the generated workbook), requirements.txt, pytest.ini, data/.gitkeep, transcripts/.gitkeep, prompts/.gitkeep
+- kit/settings.py: read the key from .env (never print it), Deepgram URL and auth header, model names with .env overrides (defaults nova-3, a small OpenAI model, aura-2-thalia-en), friendly date helper
+- make_data.py: builds data/helpdesk.xlsx. Python 3.10+, openpyxl, bold header row, sensible column widths. Deterministic: running it twice on the same day gives the same file. Dates are relative to today so the demo never goes stale. `--yes` overwrites without asking; without it, ask first if the file holds extra call data.
+- kit/selftest.py: one line per check, PASS / WARN / FAIL, and a "-> Fix:" line under every FAIL. Checks: Python version, installed packages, key set (never print it), workbook exists and has the right sheets, audio devices (WARN only if missing: text mode still works; on Linux mention libportaudio2), and a real connection to Deepgram (open the socket, wait for Welcome, close).
+- tests/test_make_data.py
+- README.md: plain-language setup for macOS/Linux and Windows PowerShell, the PortAudio note, how to run the self-test.
+
+The workbook (create exactly these sheets now; later phases add handoffs, customers and calls):
+
+| Sheet | Role | Columns | Fictional seed data |
+|---|---|---|---|
+| services | reference | service_id, name, status, known_issue | Five fictional services: email, vpn, wifi, printer, laptop. vpn is degraded with the known issue 'slow connections from home networks'; the others are operational. |
+| tickets | target | code, employee_name, service_id, description, priority, status, created_at | Two fictional tickets, TKT301 (printer, open) and TKT302 (email, closed). |
+
+The "target" sheet (tickets) receives new ticket rows. Its columns are: code, employee_name, service_id, description, priority, status, created_at. Seed it with a few fictional rows whose codes continue a sequence like TKT301, TKT302. Every row is fictional.
+
+One case must be reproducible live in every demo: The vpn service is always degraded, so reporting a vpn problem must mention the known issue before creating a ticket.. Make make_data.py seed the data so that case is always true, and add a test that proves it.
+
+Business rules the data and later tools must respect:
+- Only the five supported services can have tickets.
+- Priority is low, normal or high. Anything else is rejected.
+- A ticket code is never reused. Tool results never contain passwords.
+
+Run the tests and show me the results. Do not claim anything works until you have run it. Verify every Deepgram message shape against developers.deepgram.com/docs/voice-agent before coding it, and tell me anything you could not verify. Keep the code short and readable, with comments that explain WHY. Everything stays a simulation with fictional data.

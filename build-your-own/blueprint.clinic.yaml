@@ -1,0 +1,188 @@
+# Finished example: the clinic appointment agent this repo was built from.
+project:
+  slug: "clinic-demo"
+  workbook: "data/clinic.xlsx"
+
+business:
+  name: "Riverside Family Clinic"
+  domain: "clinic appointment booking"
+  record_noun: "appointment"
+  code_prefix: "BK"
+  facts:
+    - "Riverside Family Clinic, 12 Riverside Road."
+    - "Open Monday to Saturday, nine AM to five PM. Closed on Sunday. The last appointment is at four thirty."
+    - "Every appointment is thirty minutes long."
+    - "Doctors: Dr. Anita Rao, general medicine. Dr. Kabir Mehta, paediatrics, for children. Dr. Sana Iyer, dermatology, for skin."
+  out_of_scope:
+    - "Medical advice, diagnoses, medicines or doses"
+    - "Billing, test results, prescriptions, medical records or complaints"
+
+agent:
+  name: "Maya"
+  persona: "A warm, calm receptionist who speaks in short, friendly sentences."
+  greeting: "Hello, thank you for calling Riverside Family Clinic. This is Maya, the virtual assistant. How can I help you today?"
+  greeting_returning: "Hello {name}, welcome back to Riverside Family Clinic. This is Maya. How can I help you today?"
+  safety_rules:
+    - "Never give medical advice."
+    - "If the caller describes an emergency (chest pain, trouble breathing, heavy bleeding), tell them to call their local emergency number right now and stop any booking."
+
+problem:
+  statement: "The front desk loses calls and time to routine appointment requests, so patients wait on hold or give up."
+  target_users: "Patients and parents who phone to book, move, cancel or check an appointment."
+
+requirements:
+  - id: R1
+    title: "Book an appointment"
+    intent: book
+    flow:
+      - "Caller says which doctor or kind of care they need and roughly when."
+      - "Agent checks free times and offers up to three."
+      - "Agent collects the caller's name, reads the booking back, and waits for a clear yes."
+      - "Agent books it and reads out the confirmation code."
+    acceptance:
+      - "Booking an open slot with a clear yes adds exactly one row to appointments and flips that slot to booked."
+    negative:
+      - "Booking a taken slot or a Sunday writes nothing, and the agent offers alternatives or the next open day."
+    tools: [check_availability, book_appointment]
+  - id: R2
+    title: "Look up an appointment"
+    intent: lookup
+    flow:
+      - "Caller gives a confirmation code."
+      - "Agent looks it up and reads the doctor, day, time and status."
+    acceptance:
+      - "A valid code returns its doctor, day, time and status and changes nothing."
+    negative:
+      - "An unknown code is reported as not found and nothing is guessed."
+    tools: [check_appointment]
+  - id: R3
+    title: "Move or cancel an appointment"
+    intent: cancel
+    flow:
+      - "Caller gives the confirmation code and says move or cancel."
+      - "Agent reads the change back and waits for a clear yes."
+      - "Agent makes the change and confirms."
+    acceptance:
+      - "Cancelling a valid code with a clear yes marks it cancelled and frees its slot."
+    negative:
+      - "Cancelling with a wrong code changes nothing."
+    tools: [check_appointment, reschedule_appointment, cancel_appointment]
+
+sheets:
+  - name: doctors
+    role: reference
+    columns: [doctor_id, name, specialty]
+    seed: "Three fictional doctors: doc_rao (General Medicine), doc_mehta (Paediatrics), doc_iyer (Dermatology)."
+  - name: slots
+    role: reference
+    columns: [slot_id, doctor_id, date, time, status]
+    seed: "Half-hour slots 09:00 to 16:30 for each doctor for the next 14 days, skipping Sundays. A fixed pattern books about one slot in four. Dr. Rao's 10:00 is always booked."
+  - name: appointments
+    role: target
+    columns: [code, patient_name, phone, doctor_id, date, time, status, created_at]
+    seed: "Two fictional confirmed appointments, BK301 and BK302, on slots marked booked."
+
+demo_edge_case: "Dr. Rao's 10:00 slot is always taken, so asking for it must give alternatives and write nothing."
+
+tools:
+  - name: check_availability
+    kind: read
+    sheet: slots
+    purpose: "List free slots for one doctor on one day."
+    when_to_call: "Before offering any time, and whenever the caller asks what is free."
+    params:
+      - {name: doctor_or_service, type: string, required: true, description: "The doctor's name or kind of care, such as Dr. Rao, children or skin."}
+      - {name: date, type: string, required: true, description: "The day as YYYY-MM-DD."}
+    statuses:
+      success: "Up to five free times as HH:MM for that doctor and day."
+      invalid_request: "Unknown doctor, unreadable date, a Sunday, a past date, or a date more than 14 days ahead."
+      no_availability: "Nothing is free that day, with the next date that has free times."
+    rules:
+      - "The agent offers at most three of the returned times."
+  - name: check_appointment
+    kind: read
+    sheet: appointments
+    purpose: "Look up one appointment by confirmation code."
+    when_to_call: "Whenever the caller gives a confirmation code."
+    params:
+      - {name: confirmation_code, type: string, required: true, description: "The code, such as BK301, spoken letters allowed (B K three zero one)."}
+    statuses:
+      success: "Doctor name, day, time and status. Never the phone number."
+      not_found: "No appointment has that code."
+  - name: book_appointment
+    kind: write
+    sheet: appointments
+    also_updates: [slots]
+    purpose: "Book one appointment and flip its slot to booked."
+    when_to_call: "Only after the caller has clearly said yes to the read-back of name, doctor, day and time."
+    params:
+      - {name: patient_name, type: string, required: true, description: "The caller's first and last name as they said it."}
+      - {name: service, type: string, required: true, description: "The doctor's name or kind of care."}
+      - {name: date, type: string, required: true, description: "The day as YYYY-MM-DD."}
+      - {name: time, type: string, required: true, description: "24-hour HH:MM, exactly as check_availability returned it."}
+    statuses:
+      success: "The new confirmation code, doctor, day and time."
+      slot_unavailable: "The slot is taken, with up to three alternatives."
+      invalid_request: "Missing name, unknown doctor, Sunday, past date or off-grid time."
+      error: "Workbook locked or another failure. Nothing was changed."
+    idempotency: "The same name, doctor, date and time again returns the existing code and adds no second row."
+  - name: reschedule_appointment
+    kind: write
+    sheet: appointments
+    also_updates: [slots]
+    purpose: "Move an existing appointment to a new free slot; the old slot becomes free."
+    when_to_call: "Only after the caller gave the code, heard the old and new time read back, and clearly said yes."
+    params:
+      - {name: confirmation_code, type: string, required: true, description: "The code of the appointment to move."}
+      - {name: new_date, type: string, required: true, description: "The new day as YYYY-MM-DD."}
+      - {name: new_time, type: string, required: true, description: "The new time as HH:MM."}
+    statuses:
+      success: "The same code with its new day and time."
+      not_found: "No appointment has that code."
+      slot_unavailable: "The new slot is taken, with alternatives."
+      error: "Workbook locked or another failure. Nothing was changed."
+    idempotency: "Moving to the time it already has changes nothing and reports success."
+  - name: cancel_appointment
+    kind: write
+    sheet: appointments
+    also_updates: [slots]
+    purpose: "Cancel an appointment and free its slot."
+    when_to_call: "Only after the caller gave the code, heard which appointment will be cancelled, and clearly said yes."
+    params:
+      - {name: confirmation_code, type: string, required: true, description: "The code of the appointment to cancel."}
+    statuses:
+      success: "The appointment is cancelled."
+      not_found: "No appointment has that code."
+      already_cancelled: "It was cancelled before; nothing changed."
+      error: "Workbook locked or another failure. Nothing was changed."
+    idempotency: "Cancelling twice reports already_cancelled and changes nothing."
+
+business_rules:
+  - "The clinic is closed on Sundays. Appointments run on the half hour from 09:00 to 16:30."
+  - "Bookings are from tomorrow up to 14 days ahead. Past dates are rejected."
+  - "A slot can hold one appointment. A confirmed code is never reused."
+  - "Tool results never contain phone numbers."
+
+edge_cases:
+  - {what: "The slot is taken", hears: "That time was just taken. I have nine thirty or ten thirty. Which do you prefer?", where: "Tool (slot_unavailable with alternatives)", trigger: "Ask for Dr. Rao at ten tomorrow"}
+  - {what: "The clinic is closed (Sunday)", hears: "We're closed on Sundays. Would Monday work?", where: "Tool plus prompt", trigger: "Book Dr. Rao on Sunday"}
+  - {what: "Unknown confirmation code", hears: "I can't find that code. Could you read it again slowly?", where: "Tool (not_found) plus prompt", trigger: "Check appointment BK999"}
+  - {what: "The same booking arrives twice", hears: "Maya repeats the same code; no second booking", where: "Tool (idempotency)", trigger: "Confirm the same booking twice"}
+  - {what: "Emergency wording", hears: "Please call your local emergency number right now.", where: "Prompt", trigger: "I have chest pain and I can't breathe"}
+  - {what: "Medical advice is requested", hears: "I can't give medical advice, but the doctor can. Shall I book a visit?", where: "Prompt", trigger: "What medicine should I take for a rash?"}
+
+escalation:
+  triggers:
+    - "The caller asks for a person"
+    - "The request is about billing, test results, prescriptions, records or a complaint"
+    - "There is a medical concern"
+  extra_reasons: [medical_concern, verification_failed]
+
+memory:
+  caller_key: "the caller's phone number"
+  caller_key_example: "9000000001"
+  normalise: "digits only, keep the last ten digits"
+  remember: [name, one-sentence summary of the last call, preferred doctor]
+  fields: [preferred_doctor]
+  never_store: ["health details", "phone numbers inside text", "the transcript"]
+  fallback_summary_example: "Booked Dr. Rao on 2026-12-22 at 11:00"
